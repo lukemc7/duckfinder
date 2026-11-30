@@ -7,6 +7,9 @@
 <meta name="apple-mobile-web-app-title" content="Duck Finder">
 <meta name="theme-color" content="#1f3d34">
 <title>Duck Finder 2000</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <style>
 :root{--bg:#f3f1ea;--card:#fff;--ink:#17201c;--mute:#5d6a63;--line:#d9d5c9;--brand:#1f3d34;--on:#fff;--ok:#1f6b3a;--warn:#8a5a00;--no:#9b2c22}
 @media (prefers-color-scheme:dark){:root{--bg:#101613;--card:#19221e;--ink:#e8ece9;--mute:#9aaaa1;--line:#2c3933;--brand:#8fcbb2;--on:#0d1411;--ok:#7bd69a;--warn:#e8b657;--no:#f08b80}}
@@ -25,10 +28,12 @@ button.main{background:var(--brand);color:var(--on);border:0;width:100%;font-wei
 ul{padding-left:18px;margin:8px 0}li{margin:3px 0}
 summary{cursor:pointer;padding:10px 0;font-weight:600}
 #status{min-height:1.4em}
+#map{height:60vh;min-height:320px;border-radius:12px;border:1px solid var(--line);z-index:0}
+.chk{display:flex;gap:8px;align-items:center;color:var(--ink)}.chk input{width:24px;min-height:24px}
 </style>
 </head>
 <body>
-<h1>Duck Finder 2000</h1>
+<h1>Duck Finder 2000 <span class="mute">v3</span></h1>
 <div id="season" class="card"></div>
 
 <div class="card">
@@ -40,16 +45,23 @@ summary{cursor:pointer;padding:10px 0;font-weight:600}
   <div class="row">
     <div><label for="miles">Distance</label>
       <select id="miles"><option value="10">10 miles</option><option value="20">20 miles</option><option value="30">30 miles</option><option value="40">40 miles</option><option value="60" selected>60 miles</option></select></div>
-    <div><label for="back">Time span</label>
-      <select id="back"><option value="1">1 day</option><option value="3">3 days</option><option value="7" selected>7 days</option><option value="14">14 days</option></select></div>
+    <div><label for="mode">Show</label>
+      <select id="mode"><option value="7" selected>Past week</option><option value="30">Past month</option><option value="past">Around a past date</option></select></div>
   </div>
+  <div id="pastbox" hidden><label for="date">Date (shows 4 weeks before and after; records end Dec 31, 2025)</label>
+    <input id="date" type="date" value="2025-12-15" max="2025-12-31"></div>
   <button id="go" class="main" type="button">Find ducks and geese</button>
   <p id="status" class="mute" role="status"></p>
 </div>
 
+<div id="mapbox" hidden>
+  <div id="map"></div>
+  <label class="chk"><input id="showskip" type="checkbox"> Include skipped spots on the map</label>
+  <p class="mute">Warmer areas had more birds reported. This reflects where birders looked, so blank areas may still hold ducks.</p>
+</div>
 <div id="results"></div>
 
-<p class="mute">Bird data: <a href="https://ebird.org">eBird.org</a>, Cornell Lab of Ornithology. Land data: MassGIS. For personal, non-commercial use. Labels are scouting hints, not legal permission. Confirm boundaries, town bylaws, setbacks (500 ft from occupied buildings without permission, 150 ft from paved highways) and current MassWildlife rules before hunting.</p>
+<p class="mute">Bird data: <a href="https://ebird.org">eBird.org</a>, Cornell Lab of Ornithology. Past records: eBird Observation Dataset via <a href="https://www.gbif.org/dataset/4fa7b334-ce0d-4e88-aaae-2e0c138d049e">GBIF</a>, CC BY 4.0. Land data: MassGIS. Hunting labels and rules cover Massachusetts only. For personal, non-commercial use. Labels are scouting hints, not legal permission. Confirm boundaries, town bylaws, setbacks (500 ft from occupied buildings without permission, 150 ft from paved highways) and current MassWildlife rules before hunting.</p>
 
 <script>
 "use strict";
@@ -94,8 +106,10 @@ function judge(loc,land){
   const text=[loc.locName].concat((land||[]).flatMap(a=>[a.SITE_NAME,a.FEE_OWNER,a.MANAGER])).join(" | ");
   if(/sanctuary/i.test(text))return{rank:1,cls:"check",tag:"Check first",why:"Named a sanctuary, which often means no hunting"};
   if(/water (supply|department|district)|water supply protection/i.test(text))return{rank:1,cls:"check",tag:"Check first",why:"Possible water supply land"};
-  if(/wildlife management area|\bWMA\b|fish(eries)? (and|&) (game|wildlife)/i.test(text))return{rank:0,cls:"open",tag:"Likely open: state wildlife land",why:"Confirm the boundary covers where you will stand or float"};
-  return{rank:1,cls:"check",tag:"Check first",why:land===null?"State land lookup failed":"No state wildlife land found at this point"};
+  const owned=(land||[]).map(x=>[x.SITE_NAME,x.FEE_OWNER,x.MANAGER].join(" | ")).join(" | ");
+  if(/wildlife management area|\bWMA\b|fish(eries)? (and|&) (game|wildlife)|\bDF[GW]\b/i.test(owned))return{rank:0,cls:"open",tag:"Likely open: Massachusetts wildlife land",why:"Confirm the boundary covers where you will stand or float"};
+  if(land===undefined)return{rank:1,cls:"check",tag:"Check first",why:"Land not checked yet"};
+  return{rank:1,cls:"check",tag:"Check first",why:land===null?"State land lookup failed":"Massachusetts map shows no state wildlife land at this point"};
 }
 
 async function landAt(o){
@@ -111,79 +125,161 @@ function card(l){
   const owners=[...new Set((l.land||[]).map(a=>[a.SITE_NAME,a.FEE_OWNER].filter(Boolean).join(", ")))].filter(Boolean);
   if(owners.length)c.append(el("div","Land at point: "+owners.join("; "),"mute"));
   const gps=l.lat.toFixed(5)+", "+l.lng.toFixed(5);
-  c.append(el("p",l.dist.toFixed(0)+" mi away · "+(l.locationPrivate?"observer's point":"eBird hotspot")+" · "+gps,"mute"));
+  c.append(el("p",l.dist.toFixed(0)+" mi away · "+gps,"mute"));
   const ul=el("ul");
-  l.birds.sort((a,b)=>b.obsDt.localeCompare(a.obsDt)).forEach(b=>{
-    const[date,time]=b.obsDt.split(" ");
-    const swan=/swan/i.test(b.comName)?" (not a game bird)":"";
-    ul.append(el("li",(b.howMany??"count not reported")+" "+b.comName+swan+" · "+date.slice(5).replace("-","/")+" · "+(time||"time not reported")));
-  });
+  l.birds.sort((x,y)=>(y.howMany||0)-(x.howMany||0)).forEach(b=>ul.append(el("li",line(b))));
   c.append(ul);
   const row=el("div",null,"row"),copy=el("button","Copy GPS"),map=el("a","Map","btn"),list=el("a","Checklist","btn");
   copy.type="button";copy.onclick=async()=>{try{await navigator.clipboard.writeText(gps);copy.textContent="Copied"}catch(e){copy.textContent="Press and hold GPS"}};
   map.href="https://www.google.com/maps/search/?api=1&query="+l.lat+"%2C"+l.lng;
-  list.href="https://ebird.org/checklist/"+encodeURIComponent(l.birds[0].subId);
+  const sid=l.birds[0].subId;if(sid)list.href="https://ebird.org/checklist/"+encodeURIComponent(sid);
   map.target=list.target="_blank";map.rel=list.rel="noopener";
-  row.append(copy,map,list);c.append(row);
+  row.append(copy,map);if(sid)row.append(list);c.append(row);
   return c;
 }
 
-function render(locs){
+const LIMIT=60;
+const GBIF="https://api.gbif.org/v1",EOD="4fa7b334-ce0d-4e88-aaae-2e0c138d049e";
+const NAMES={"Branta canadensis":"Canada Goose","Branta bernicla":"Brant","Branta hutchinsii":"Cackling Goose","Anser caerulescens":"Snow Goose","Chen caerulescens":"Snow Goose","Anser rossii":"Ross's Goose","Anser albifrons":"Greater White-fronted Goose","Cygnus olor":"Mute Swan","Cygnus columbianus":"Tundra Swan","Aix sponsa":"Wood Duck","Anas platyrhynchos":"Mallard","Anas rubripes":"American Black Duck","Anas acuta":"Northern Pintail","Anas crecca":"Green-winged Teal","Anas carolinensis":"Green-winged Teal","Spatula discors":"Blue-winged Teal","Spatula clypeata":"Northern Shoveler","Mareca strepera":"Gadwall","Mareca americana":"American Wigeon","Mareca penelope":"Eurasian Wigeon","Aythya valisineria":"Canvasback","Aythya americana":"Redhead","Aythya collaris":"Ring-necked Duck","Aythya marila":"Greater Scaup","Aythya affinis":"Lesser Scaup","Somateria mollissima":"Common Eider","Melanitta perspicillata":"Surf Scoter","Melanitta deglandi":"White-winged Scoter","Melanitta americana":"Black Scoter","Clangula hyemalis":"Long-tailed Duck","Bucephala albeola":"Bufflehead","Bucephala clangula":"Common Goldeneye","Bucephala islandica":"Barrow's Goldeneye","Lophodytes cucullatus":"Hooded Merganser","Mergus merganser":"Common Merganser","Mergus serrator":"Red-breasted Merganser","Oxyura jamaicensis":"Ruddy Duck","Histrionicus histrionicus":"Harlequin Duck"};
+const short=d=>d.slice(5,7)+"/"+d.slice(8,10)+"/"+d.slice(2,4);
+function line(b){
+  const swan=/swan/i.test(b.comName)?" (not a game bird)":"";
+  if(b.days)return b.comName+swan+": "+(b.howMany?"peak "+b.howMany:"count not reported")+" · reported on "+b.days.size+" day"+(b.days.size>1?"s":"")+" · last "+short(b.obsDt);
+  const[date,time]=b.obsDt.split(" ");
+  return(b.howMany??"count not reported")+" "+b.comName+swan+" · "+short(date)+" · "+(time||"time not reported");
+}
+
+function windowFor(date){
+  const t=Date.parse(date+"T00:00:00Z"),day=n=>new Date(t+n*864e5).toISOString().slice(0,10),end=day(28);
+  return{from:day(-28),to:end>"2025-12-31"?"2025-12-31":end,cut:end>"2025-12-31"};
+}
+
+async function history(lat,lng,mi,w,status){
+  const json=async u=>{const r=await fetch(u);if(!r.ok)throw new Error("Past records service returned "+r.status);return r.json()};
+  status("Looking up past records…");
+  const family=(await json(GBIF+"/species/match?name=Anatidae&rank=FAMILY")).usageKey;
+  if(!family)throw new Error("Could not identify the waterfowl family");
+  const url=off=>GBIF+"/occurrence/search?"+new URLSearchParams({datasetKey:EOD,familyKey:family,geoDistance:lat+","+lng+","+(mi*1.609344).toFixed(1)+"km",eventDate:w.from+","+w.to,limit:300,offset:off});
+  const first=await json(url(0)),total=first.count||0,max=Math.min(total,30000),rows=[...first.results];
+  const offs=[];for(let o=300;o<max;o+=300)offs.push(o);
+  let failed=0,done=1;
+  await pool(offs,3,async o=>{try{rows.push(...(await json(url(o))).results)}catch(e){failed++}status("Loading past records, page "+(++done)+" of "+(offs.length+1)+"…")});
+  const locs=new Map();
+  for(const r of rows){
+    const a=r.decimalLatitude,o=r.decimalLongitude,when=(r.eventDate||"").slice(0,10);
+    if(a==null||o==null||!when||r.occurrenceStatus==="ABSENT")continue;
+    const dist=miles(lat,lng,a,o);if(dist>mi)continue;
+    const k=a.toFixed(4)+","+o.toFixed(4);
+    if(!locs.has(k))locs.set(k,{locName:r.locality||"Unnamed point",lat:a,lng:o,dist,sp:new Map()});
+    const name=NAMES[r.species]||r.vernacularName||r.species||"Unidentified waterfowl",sp=locs.get(k).sp;
+    if(!sp.has(name))sp.set(name,{comName:name,howMany:0,days:new Set(),obsDt:when});
+    const b=sp.get(name);b.howMany=Math.max(b.howMany,r.individualCount||0);b.days.add(when);if(when>b.obsDt)b.obsDt=when;
+  }
+  const all=[...locs.values()].map(l=>(l.birds=[...l.sp.values()],l));
+  let note="";
+  if(total>max)note+=" Only "+max+" of "+total+" records loaded; choose a shorter distance for full results.";
+  if(failed)note+=" "+failed+" page(s) failed, so results are incomplete.";
+  if(all.some(l=>l.locName==="Unnamed point"))note+=" Some points have no place name, so closed waters may not be flagged.";
+  return{all,note};
+}
+
+async function recent(lat,lng,mi,back,key,status){
+  let failed=0,denied=false,next=0,why="";
+  const wait=ms=>new Promise(r=>setTimeout(r,ms));
+  // Space requests out and retry, so eBird is not flooded.
+  const get=async(path,c)=>{
+    const q=new URLSearchParams({lat:c.lat.toFixed(4),lng:c.lng.toFixed(4),dist:c.dist,back});
+    for(let t=0;t<4&&!denied;t++){
+      if(t)await wait(2000*2**(t-1));
+      const at=Math.max(Date.now(),next);next=at+300;await wait(at-Date.now());
+      try{const r=await fetch(EBIRD+path+"?"+q,{headers:{"x-ebirdapitoken":key}});
+        if(r.status===401||r.status===403){denied=true;break}
+        if(r.ok)return await r.json();
+        why="code "+r.status;
+        if(r.status!==429&&r.status<500)break}
+      catch(e){why="connection error"}
+    }
+    failed++;return[];
+  };
+  status("Looking for waterfowl nearby…");
+  const jobs=[];
+  await pool(circles(lat,lng,mi),3,async c=>{
+    (await get("/data/obs/geo/recent",c)).filter(o=>WATERFOWL.test(o.comName)).forEach(o=>jobs.push({c,code:o.speciesCode}));
+  });
+  if(denied)throw new Error("eBird rejected the key. Check it and try again.");
+  const seen=new Map();let done=0;
+  await pool(jobs,2,async j=>{
+    (await get("/data/obs/geo/recent/"+encodeURIComponent(j.code),j.c)).forEach(o=>{
+      const k=o.locId+"|"+o.speciesCode;
+      if(!seen.has(k)||o.obsDt>seen.get(k).obsDt)seen.set(k,o);
+    });
+    status("Gathering sightings "+(++done)+" of "+jobs.length+"…");
+  });
+  const locs=new Map();
+  for(const o of seen.values()){
+    const dist=miles(lat,lng,o.lat,o.lng);
+    if(dist>mi)continue;
+    if(!locs.has(o.locId))locs.set(o.locId,{locName:o.locName,lat:o.lat,lng:o.lng,dist,birds:[]});
+    locs.get(o.locId).birds.push(o);
+  }
+  return{all:[...locs.values()],note:" Shows the latest report of each species at each spot."+(failed?" "+failed+" eBird request(s) failed ("+why+"), so results may be incomplete.":"")};
+}
+
+let shown=[],view=null,heat=null,pins=null;
+function drawMap(center,mi){
+  if(!window.L||!L.heatLayer){$("mapbox").hidden=true;return false}
+  $("mapbox").hidden=false;
+  if(!view){view=L.map("map");L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"© OpenStreetMap contributors"}).addTo(view);pins=L.layerGroup().addTo(view)}
+  view.invalidateSize();
+  if(center){const d=mi/69,e=d/Math.cos(center[0]*Math.PI/180);view.fitBounds([[center[0]-d,center[1]-e],[center[0]+d,center[1]+e]])}
+  if(heat)view.removeLayer(heat);pins.clearLayers();
+  const pts=shown.filter(l=>$("showskip").checked||l.verdict.rank<2),top=Math.max(1,...pts.map(l=>l.total));
+  heat=L.heatLayer(pts.map(l=>[l.lat,l.lng,Math.max(.15,Math.log(l.total+1)/Math.log(top+1))]),{radius:24,blur:18,maxZoom:11}).addTo(view);
+  pts.filter(l=>l.listed).forEach(l=>{
+    const p=el("div");p.append(el("strong",l.locName),el("div",l.verdict.tag),el("div",l.birds.slice(0,5).map(line).join("; ")),el("div",l.lat.toFixed(5)+", "+l.lng.toFixed(5)));
+    L.circleMarker([l.lat,l.lng],{radius:6,weight:2,color:["#1f6b3a","#8a5a00","#9b2c22"][l.verdict.rank],fillOpacity:.5}).bindPopup(p).addTo(pins);
+  });
+  return true;
+}
+
+function render(){
   const box=$("results");box.textContent="";
-  locs.sort((a,b)=>a.verdict.rank-b.verdict.rank||a.dist-b.dist);
-  locs.filter(l=>l.verdict.rank<2).forEach(l=>box.append(card(l)));
-  const skip=locs.filter(l=>l.verdict.rank===2);
-  if(skip.length){const d=el("details");d.append(el("summary","Skipped: known or likely closed ("+skip.length+")"));skip.forEach(l=>d.append(card(l)));box.append(d)}
+  const order=(a,b)=>a.verdict.rank-b.verdict.rank||b.total-a.total;
+  const listed=shown.filter(l=>l.listed).sort(order);
+  listed.filter(l=>l.verdict.rank<2).forEach(l=>box.append(card(l)));
+  const skip=shown.filter(l=>l.verdict.rank===2).sort(order);
+  if(skip.length){const d=el("details");d.append(el("summary","Skipped: known or likely closed ("+skip.length+")"));skip.slice(0,20).forEach(l=>d.append(card(l)));box.append(d)}
 }
 
 async function search(){
   const key=$("key").value.trim(),[lat,lng]=$("pos").value.split(",").map(s=>s.trim()===""?NaN:Number(s));
   const status=t=>$("status").textContent=t;
-  if(!key)return status("Enter your eBird API key first.");
+  const mode=$("mode").value,date=$("date").value;
+  if(mode!=="past"&&!key)return status("Enter your eBird API key first.");
   if(!(Math.abs(lat)<=90&&Math.abs(lng)<=180))return status("Enter the center as latitude, longitude.");
-  const mi=+$("miles").value,back=$("back").value;
-  store.set("df_key",key);store.set("df_pos",$("pos").value);
-  $("go").disabled=true;$("results").textContent="";
-  let failed=0,denied=false;
-  const get=async(path,c)=>{
-    const q=new URLSearchParams({lat:c.lat.toFixed(4),lng:c.lng.toFixed(4),dist:c.dist,back});
-    try{const r=await fetch(EBIRD+path+"?"+q,{headers:{"x-ebirdapitoken":key}});
-      if(r.status===401||r.status===403)denied=true;
-      if(!r.ok)throw 0;return await r.json()}
-    catch(e){failed++;return[]}
-  };
+  if(mode==="past"&&!(date&&date<="2025-12-31"))return status("Pick a date on or before Dec 31, 2025.");
+  const mi=+$("miles").value;
+  if(key)store.set("df_key",key);store.set("df_pos",$("pos").value);
+  $("go").disabled=true;$("results").textContent="";$("mapbox").hidden=true;shown=[];
   try{
-    status("Looking for waterfowl nearby…");
-    const jobs=[];
-    await pool(circles(lat,lng,mi),3,async c=>{
-      (await get("/data/obs/geo/recent",c)).filter(o=>WATERFOWL.test(o.comName)).forEach(o=>jobs.push({c,code:o.speciesCode}));
+    const w=mode==="past"?windowFor(date):null;
+    const{all,note}=w?await history(lat,lng,mi,w,status):await recent(lat,lng,mi,mode,key,status);
+    all.forEach(l=>{l.total=l.birds.reduce((n,b)=>n+(b.howMany||0),0);l.verdict=judge(l)});
+    const top=all.filter(l=>l.verdict.rank<2).sort((a,b)=>b.total-a.total).slice(0,LIMIT);
+    let n=0;
+    await pool(top,4,async l=>{
+      l.land=await landAt(l);l.verdict=judge(l,l.land);l.listed=true;
+      status("Checking land "+(++n)+" of "+top.length+"…");
     });
-    if(denied)return status("eBird rejected the key. Check it and try again.");
-    const seen=new Map();let done=0;
-    await pool(jobs,3,async j=>{
-      (await get("/data/obs/geo/recent/"+encodeURIComponent(j.code),j.c)).forEach(o=>{
-        const k=o.locId+"|"+o.speciesCode;
-        if(!seen.has(k)||o.obsDt>seen.get(k).obsDt)seen.set(k,o);
-      });
-      status("Gathering sightings "+(++done)+" of "+jobs.length+"…");
-    });
-    const locs=new Map();
-    for(const o of seen.values()){
-      const dist=miles(lat,lng,o.lat,o.lng);
-      if(dist>mi)continue;
-      if(!locs.has(o.locId))locs.set(o.locId,{locId:o.locId,locName:o.locName,lat:o.lat,lng:o.lng,locationPrivate:o.locationPrivate,dist,birds:[]});
-      locs.get(o.locId).birds.push(o);
-    }
-    const all=[...locs.values()];let n=0;
-    await pool(all,4,async l=>{
-      l.land=judge(l,[]).rank===2?[]:await landAt(l);
-      l.verdict=judge(l,l.land);
-      status("Checking land "+(++n)+" of "+all.length+"…");
-    });
-    render(all);
-    const warn=failed?" "+failed+" eBird request(s) failed, so results may be incomplete.":"";
-    status(all.length?all.length+" locations. Shows the latest report of each species at each spot."+warn:"No waterfowl reports returned."+warn);
-  }catch(e){status("Something went wrong: "+(e.message||e))}
+    all.filter(l=>l.verdict.rank===2).sort((a,b)=>b.total-a.total).slice(0,20).forEach(l=>l.listed=true);
+    shown=all;render();
+    const mapped=all.length?drawMap([lat,lng],mi):true;
+    let msg=all.length?all.length+" locations.":"No waterfowl reports returned.";
+    if(w)msg+=" Records from "+short(w.from)+" to "+short(w.to)+"."+(w.cut?" January records after Dec 31, 2025 aren't available; pick a date in 2024 for a full window.":"");
+    if(all.length>LIMIT)msg+=" The list covers the "+LIMIT+" spots with the most birds.";
+    if(!mapped)msg+=" The map couldn't load; the list still works.";
+    status(msg+note);
+  }catch(e){status(e.message||String(e))}
   finally{$("go").disabled=false}
 }
 
@@ -195,7 +291,7 @@ function season(){
   if(d>"2027-01-02")msg="Duck season dates after Jan 2, 2027 are not loaded.";
   else if(open)msg=sunday?"No Sunday hunting.":"Duck season: open today.";
   else msg="Duck season: closed today. Next opening "+(d<"2026-10-10"?"Oct 10":"Dec 15")+".";
-  $("season").append(el("strong",msg),el("div","Massachusetts Central Zone, 2026–27, from the MassWildlife proposal. Confirm final dates. Goose dates can differ.","mute"));
+  $("season").append(el("strong",msg),el("div","Massachusetts only: Central Zone, 2026–27, from the MassWildlife proposal. Confirm final dates. Goose dates can differ.","mute"));
 }
 
 $("gps").onclick=()=>{
@@ -205,6 +301,8 @@ $("gps").onclick=()=>{
     ()=>$("status").textContent="Couldn't get location. Allow it in settings or type coordinates.",{timeout:15000});
 };
 $("go").onclick=search;
+$("mode").onchange=()=>$("pastbox").hidden=$("mode").value!=="past";
+$("showskip").onchange=()=>drawMap();
 $("key").value=store.get("df_key")||"";
 if(store.get("df_pos"))$("pos").value=store.get("df_pos");
 season();
