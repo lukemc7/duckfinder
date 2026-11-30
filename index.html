@@ -19,7 +19,8 @@ h1{font-size:22px;margin:16px 0 4px}h2{font-size:17px;margin:0 0 4px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
 label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
 input,select,button,.btn{font:inherit;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 12px}
-input,select{width:100%}
+input,select{width:100%;max-width:100%;min-width:0}
+input[type=date]{-webkit-appearance:none;appearance:none;display:block}
 button.main{background:var(--brand);color:var(--on);border:0;width:100%;font-weight:600;margin-top:12px}
 .row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
 .btn{text-align:center;text-decoration:none;display:flex;align-items:center;justify-content:center}
@@ -33,7 +34,7 @@ summary{cursor:pointer;padding:10px 0;font-weight:600}
 </style>
 </head>
 <body>
-<h1>Duck Finder 2000 <span class="mute">v3</span></h1>
+<h1>Duck Finder 2000 <span class="mute">v4</span></h1>
 <div id="season" class="card"></div>
 
 <div class="card">
@@ -51,6 +52,7 @@ summary{cursor:pointer;padding:10px 0;font-weight:600}
   <div id="pastbox" hidden><label for="date">Date (shows 4 weeks before and after; records end Dec 31, 2025)</label>
     <input id="date" type="date" value="2025-12-15" max="2025-12-31"></div>
   <button id="go" class="main" type="button">Find ducks and geese</button>
+  <button id="stop" type="button" style="width:100%;margin-top:8px" hidden>Stop loading and show results</button>
   <p id="status" class="mute" role="status"></p>
 </div>
 
@@ -114,7 +116,7 @@ function judge(loc,land){
 
 async function landAt(o){
   const q=new URLSearchParams({geometry:o.lng+","+o.lat,geometryType:"esriGeometryPoint",inSR:"4326",spatialRel:"esriSpatialRelIntersects",outFields:"SITE_NAME,FEE_OWNER,MANAGER",returnGeometry:"false",f:"json"});
-  try{const r=await fetch(GIS+"?"+q);const j=await r.json();if(!r.ok||j.error)return null;return j.features.map(f=>f.attributes)}catch(e){return null}
+  try{const r=await fetch(GIS+"?"+q,{signal:AbortSignal.timeout(TIMEOUT)});const j=await r.json();if(!r.ok||j.error)return null;return j.features.map(f=>f.attributes)}catch(e){return null}
 }
 
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
@@ -138,7 +140,8 @@ function card(l){
   return c;
 }
 
-const LIMIT=60;
+const LIMIT=60,MAXROWS=12000,TIMEOUT=20000,BUDGET=90000;
+let stop=false;
 const GBIF="https://api.gbif.org/v1",EOD="4fa7b334-ce0d-4e88-aaae-2e0c138d049e";
 const NAMES={"Branta canadensis":"Canada Goose","Branta bernicla":"Brant","Branta hutchinsii":"Cackling Goose","Anser caerulescens":"Snow Goose","Chen caerulescens":"Snow Goose","Anser rossii":"Ross's Goose","Anser albifrons":"Greater White-fronted Goose","Cygnus olor":"Mute Swan","Cygnus columbianus":"Tundra Swan","Aix sponsa":"Wood Duck","Anas platyrhynchos":"Mallard","Anas rubripes":"American Black Duck","Anas acuta":"Northern Pintail","Anas crecca":"Green-winged Teal","Anas carolinensis":"Green-winged Teal","Spatula discors":"Blue-winged Teal","Spatula clypeata":"Northern Shoveler","Mareca strepera":"Gadwall","Mareca americana":"American Wigeon","Mareca penelope":"Eurasian Wigeon","Aythya valisineria":"Canvasback","Aythya americana":"Redhead","Aythya collaris":"Ring-necked Duck","Aythya marila":"Greater Scaup","Aythya affinis":"Lesser Scaup","Somateria mollissima":"Common Eider","Melanitta perspicillata":"Surf Scoter","Melanitta deglandi":"White-winged Scoter","Melanitta americana":"Black Scoter","Clangula hyemalis":"Long-tailed Duck","Bucephala albeola":"Bufflehead","Bucephala clangula":"Common Goldeneye","Bucephala islandica":"Barrow's Goldeneye","Lophodytes cucullatus":"Hooded Merganser","Mergus merganser":"Common Merganser","Mergus serrator":"Red-breasted Merganser","Oxyura jamaicensis":"Ruddy Duck","Histrionicus histrionicus":"Harlequin Duck"};
 const short=d=>d.slice(5,7)+"/"+d.slice(8,10)+"/"+d.slice(2,4);
@@ -155,15 +158,44 @@ function windowFor(date){
 }
 
 async function history(lat,lng,mi,w,status){
-  const json=async u=>{const r=await fetch(u);if(!r.ok)throw new Error("Past records service returned "+r.status);return r.json()};
+  const wait=ms=>new Promise(r=>setTimeout(r,ms));
+  // Give up on a stalled request, then retry it.
+  const json=async(u,tries=3)=>{
+    for(let t=0;;t++){
+      const c=new AbortController(),timer=setTimeout(()=>c.abort(),TIMEOUT);
+      try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw new Error("code "+r.status);return await r.json()}
+      catch(e){if(t>=tries-1||stop)throw new Error("Past records service: "+(e.name==="AbortError"?"no response":e.message))}
+      finally{clearTimeout(timer)}
+      await wait(1500*(t+1));
+    }
+  };
   status("Looking up past records…");
   const family=(await json(GBIF+"/species/match?name=Anatidae&rank=FAMILY")).usageKey;
   if(!family)throw new Error("Could not identify the waterfowl family");
-  const url=off=>GBIF+"/occurrence/search?"+new URLSearchParams({datasetKey:EOD,familyKey:family,geoDistance:lat+","+lng+","+(mi*1.609344).toFixed(1)+"km",eventDate:w.from+","+w.to,limit:300,offset:off});
-  const first=await json(url(0)),total=first.count||0,max=Math.min(total,30000),rows=[...first.results];
-  const offs=[];for(let o=300;o<max;o+=300)offs.push(o);
-  let failed=0,done=1;
-  await pool(offs,3,async o=>{try{rows.push(...(await json(url(o))).results)}catch(e){failed++}status("Loading past records, page "+(++done)+" of "+(offs.length+1)+"…")});
+  const url=p=>GBIF+"/occurrence/search?"+new URLSearchParams({datasetKey:EOD,familyKey:family,geoDistance:lat+","+lng+","+(mi*1.609344).toFixed(1)+"km",eventDate:p.from+","+p.to,limit:300,offset:p.off});
+  // One search per week keeps each one small. Pages alternate between weeks,
+  // so stopping early still covers the whole date range.
+  const day=(d,n)=>new Date(Date.parse(d+"T00:00:00Z")+n*864e5).toISOString().slice(0,10);
+  const weeks=[];for(let f=w.from;f<=w.to;f=day(f,7))weeks.push({from:f,to:day(f,6)<w.to?day(f,6):w.to});
+  const rows=[],start=Date.now();let failed=0,total=0,capped=false,why="";
+  const load=async p=>{try{const j=await json(url(p));rows.push(...j.results);return j}catch(e){failed++;why=e.message}};
+  await pool(weeks,2,async k=>{
+    if(stop)return;
+    const j=await load({...k,off:0});
+    if(j){k.count=j.count||0;total+=k.count}
+    status("Starting past records… "+rows.length+" loaded");
+  });
+  if(!rows.length&&failed)throw new Error(why+". Try again in a few minutes.");
+  const each=Math.floor(MAXROWS/weeks.length),pages=[];
+  weeks.forEach(k=>{if(k.count>each)capped=true});
+  for(let off=300;off<each;off+=300)weeks.forEach(k=>{if(off<(k.count||0))pages.push({...k,off})});
+  let done=0,streak=0;
+  await pool(pages,2,async p=>{
+    if(stop||streak>=4||Date.now()-start>BUDGET)return;
+    if(await load(p)){streak=0;done++}else streak++;
+    status("Loading past records: "+rows.length+" loaded, page "+done+" of "+pages.length+"…");
+  });
+  const short_=done<pages.length;
   const locs=new Map();
   for(const r of rows){
     const a=r.decimalLatitude,o=r.decimalLongitude,when=(r.eventDate||"").slice(0,10);
@@ -177,8 +209,7 @@ async function history(lat,lng,mi,w,status){
   }
   const all=[...locs.values()].map(l=>(l.birds=[...l.sp.values()],l));
   let note="";
-  if(total>max)note+=" Only "+max+" of "+total+" records loaded; choose a shorter distance for full results.";
-  if(failed)note+=" "+failed+" page(s) failed, so results are incomplete.";
+  if(capped||short_||failed)note+=" Partial results: "+rows.length+" of "+total+" records loaded"+(failed?" ("+why+")":"")+". Peak counts and day totals may be low; choose a shorter distance for more complete results.";
   if(all.some(l=>l.locName==="Unnamed point"))note+=" Some points have no place name, so closed waters may not be flagged.";
   return{all,note};
 }
@@ -192,7 +223,7 @@ async function recent(lat,lng,mi,back,key,status){
     for(let t=0;t<4&&!denied;t++){
       if(t)await wait(2000*2**(t-1));
       const at=Math.max(Date.now(),next);next=at+300;await wait(at-Date.now());
-      try{const r=await fetch(EBIRD+path+"?"+q,{headers:{"x-ebirdapitoken":key}});
+      try{const r=await fetch(EBIRD+path+"?"+q,{headers:{"x-ebirdapitoken":key},signal:AbortSignal.timeout(TIMEOUT)});
         if(r.status===401||r.status===403){denied=true;break}
         if(r.ok)return await r.json();
         why="code "+r.status;
@@ -260,7 +291,7 @@ async function search(){
   if(mode==="past"&&!(date&&date<="2025-12-31"))return status("Pick a date on or before Dec 31, 2025.");
   const mi=+$("miles").value;
   if(key)store.set("df_key",key);store.set("df_pos",$("pos").value);
-  $("go").disabled=true;$("results").textContent="";$("mapbox").hidden=true;shown=[];
+  $("go").disabled=true;stop=false;$("stop").hidden=mode!=="past";$("results").textContent="";$("mapbox").hidden=true;shown=[];
   try{
     const w=mode==="past"?windowFor(date):null;
     const{all,note}=w?await history(lat,lng,mi,w,status):await recent(lat,lng,mi,mode,key,status);
@@ -280,7 +311,7 @@ async function search(){
     if(!mapped)msg+=" The map couldn't load; the list still works.";
     status(msg+note);
   }catch(e){status(e.message||String(e))}
-  finally{$("go").disabled=false}
+  finally{$("go").disabled=false;$("stop").hidden=true}
 }
 
 function season(){
@@ -301,6 +332,7 @@ $("gps").onclick=()=>{
     ()=>$("status").textContent="Couldn't get location. Allow it in settings or type coordinates.",{timeout:15000});
 };
 $("go").onclick=search;
+$("stop").onclick=()=>{stop=true;$("stop").hidden=true;$("status").textContent="Stopping…"};
 $("mode").onchange=()=>$("pastbox").hidden=$("mode").value!=="past";
 $("showskip").onchange=()=>drawMap();
 $("key").value=store.get("df_key")||"";
