@@ -32,12 +32,18 @@ summary{cursor:pointer;padding:10px 0;font-weight:600}
 .card a:not(.btn),.leaflet-popup-content a{color:var(--brand)}
 strong{display:inline-block;margin-top:6px}
 .zone{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}#rules .btn{margin-top:10px}
-#map{height:60vh;min-height:320px;border-radius:12px;border:1px solid var(--line);z-index:0}
+#map{height:60vh;min-height:320px;border-radius:12px;border:1px solid var(--line);z-index:0;cursor:pointer}
+#map.full{position:fixed!important;inset:0;height:auto;min-height:0;border:0;border-radius:0;z-index:2000;cursor:grab}
+#mapclose{display:none;position:absolute;z-index:1100;top:calc(env(safe-area-inset-top) + 10px);left:calc(env(safe-area-inset-left) + 10px);width:48px;height:48px;padding:0;border-radius:50%;background:#fff;color:#17201c;font-size:28px;line-height:1;box-shadow:0 1px 6px #0008}
+#map.full #mapclose{display:block}
+#map.full .leaflet-top.leaflet-left{top:calc(env(safe-area-inset-top) + 62px);left:env(safe-area-inset-left)}
+#map.full .leaflet-bottom{bottom:env(safe-area-inset-bottom)}
+body.mapopen{overflow:hidden}
 .chk{display:flex;gap:8px;align-items:center;color:var(--ink)}.chk input{width:24px;min-height:24px}
 </style>
 </head>
 <body>
-<h1>Duck Finder 2000 <span class="mute">v8</span></h1>
+<h1>Duck Finder 2000 <span class="mute">v9</span></h1>
 
 <div class="card">
   <label for="key">eBird API key (stays in this browser; sent only to eBird)</label>
@@ -760,10 +766,32 @@ async function recent(lat,lng,mi,back,key,status){
 }
 
 let shown=[],view=null,heat=null,pins=null;
+// Tapping the map fills the screen; the X puts it back.
+let mapScroll=0;
+function fullMap(on){
+  // Hold the map's space so the page stays where it was.
+  if(on)mapScroll=scrollY;
+  $("mapbox").style.minHeight=on?$("mapbox").offsetHeight+"px":"";
+  $("map").classList.toggle("full",on);document.body.classList.toggle("mapopen",on);
+  view.invalidateSize();
+  if(!on)scrollTo(0,mapScroll);
+}
+// Esri satellite imagery with place names on top.
+const ESRI="https://server.arcgisonline.com/ArcGIS/rest/services/";
+function makeMap(){
+  view=L.map("map");
+  L.tileLayer(ESRI+"World_Imagery/MapServer/tile/{z}/{y}/{x}",{maxZoom:18,attribution:"Imagery © Esri, Maxar, Earthstar Geographics and the GIS User Community"}).addTo(view);
+  L.tileLayer(ESRI+"Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",{maxZoom:18}).addTo(view);
+  pins=L.layerGroup().addTo(view);
+  const x=el("button","×");x.id="mapclose";x.type="button";x.setAttribute("aria-label","Close full screen map");
+  $("map").append(x);L.DomEvent.disableClickPropagation(x);
+  x.onclick=()=>{view.closePopup();fullMap(false)};
+  view.on("click",()=>{if(!$("map").classList.contains("full"))fullMap(true)});
+}
 function drawMap(center,mi){
   if(!window.L||!L.heatLayer){$("mapbox").hidden=true;return false}
   $("mapbox").hidden=false;
-  if(!view){view=L.map("map");L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"© OpenStreetMap contributors"}).addTo(view);pins=L.layerGroup().addTo(view)}
+  if(!view)makeMap();
   view.invalidateSize();
   if(center){const d=mi/69,e=d/Math.cos(center[0]*Math.PI/180);view.fitBounds([[center[0]-d,center[1]-e],[center[0]+d,center[1]+e]])}
   if(heat)view.removeLayer(heat);pins.clearLayers();
@@ -774,7 +802,7 @@ function drawMap(center,mi){
     const birds=byCount(l.birds),brief=birds.slice(0,5);
     if(pick)birds.slice(5).forEach(b=>{if(speciesKey(b)===pick)brief.push(b)});
     const p=el("div");p.append(el("strong",l.locName),el("div",l.verdict.tag),el("div",l.verdict.why),el("div",brief.map(line).join("; ")),el("div",l.lat.toFixed(5)+", "+l.lng.toFixed(5)));
-    const pin=L.circleMarker([l.lat,l.lng],{radius:6,weight:2,color:["#1f6b3a","#8a5a00","#9b2c22"][l.verdict.rank],fillOpacity:.5});
+    const pin=L.circleMarker([l.lat,l.lng],{radius:7,weight:2,color:"#fff",fillColor:["#22c55e","#f59e0b","#ef4444"][l.verdict.rank],fillOpacity:.9});
     p.append(spotDetails(l,()=>{const open=pin.getPopup&&pin.getPopup();if(open)open.update()}));
     pin.bindPopup(p,{maxHeight:300,maxWidth:260}).addTo(pins);
   });
