@@ -37,7 +37,7 @@ strong{display:inline-block;margin-top:6px}
 </style>
 </head>
 <body>
-<h1>Duck Finder 2000 <span class="mute">v7</span></h1>
+<h1>Duck Finder 2000 <span class="mute">v8</span></h1>
 
 <div class="card">
   <label for="key">eBird API key (stays in this browser; sent only to eBird)</label>
@@ -66,6 +66,12 @@ strong{display:inline-block;margin-top:6px}
   <p id="where" class="mute" role="status"></p>
   <div id="rules"></div>
 </details>
+
+<div id="filterbox" class="card" hidden>
+  <label for="species">Filter by species</label>
+  <select id="species"></select>
+  <p id="filterstatus" class="mute" role="status"></p>
+</div>
 
 <div id="mapbox" hidden>
   <div id="map"></div>
@@ -126,6 +132,16 @@ const CLOSED=[
 
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
 
+// Highest count first. Reports without a count go last, in name order.
+const byCount=birds=>[...birds].sort((x,y)=>(y.howMany||0)-(x.howMany||0)||x.comName.localeCompare(y.comName));
+// "Mallard (Domestic type)" filters as "Mallard".
+const speciesName=b=>b.comName.replace(/\s*\([^)]*\)\s*$/,"");
+const speciesKey=b=>speciesName(b).toLowerCase();
+const picked_=()=>$("species").value;
+const hasPick=l=>l.birds.some(b=>speciesKey(b)===picked_());
+// All species: the usual list. One species: every spot that reported it.
+const visible=l=>picked_()?hasPick(l):l.listed;
+
 function card(l){
   const c=el("div",null,"card");
   c.append(el("h2",l.locName),el("div",l.verdict.tag,"tag "+l.verdict.cls),el("div",l.verdict.why,"mute"));
@@ -137,7 +153,7 @@ function card(l){
   const gps=l.lat.toFixed(5)+", "+l.lng.toFixed(5);
   c.append(el("p",l.dist.toFixed(0)+" mi away · "+gps,"mute"));
   const ul=el("ul");
-  l.birds.sort((x,y)=>(y.howMany||0)-(x.howMany||0)).forEach(b=>ul.append(el("li",line(b))));
+  byCount(l.birds).forEach(b=>ul.append(el("li",line(b))));
   c.append(ul);
   if(l.state){const r=RULES[l.state];c.append(link(STATES[l.state].name+" regulations",r?r.url:STATES[l.state].url))}
   else c.append(el("div","State not identified","mute"));
@@ -751,10 +767,13 @@ function drawMap(center,mi){
   view.invalidateSize();
   if(center){const d=mi/69,e=d/Math.cos(center[0]*Math.PI/180);view.fitBounds([[center[0]-d,center[1]-e],[center[0]+d,center[1]+e]])}
   if(heat)view.removeLayer(heat);pins.clearLayers();
-  const pts=shown.filter(l=>$("showskip").checked||l.verdict.rank<2),top=Math.max(1,...pts.map(l=>l.total));
-  heat=L.heatLayer(pts.map(l=>[l.lat,l.lng,Math.max(.15,Math.log(l.total+1)/Math.log(top+1))]),{radius:24,blur:18,maxZoom:11}).addTo(view);
-  pts.filter(l=>l.listed).forEach(l=>{
-    const p=el("div");p.append(el("strong",l.locName),el("div",l.verdict.tag),el("div",l.verdict.why),el("div",l.birds.slice(0,5).map(line).join("; ")),el("div",l.lat.toFixed(5)+", "+l.lng.toFixed(5)));
+  const pick=picked_(),weight=l=>pick?countOf(l,pick):l.total;
+  const pts=shown.filter(l=>(!pick||hasPick(l))&&($("showskip").checked||l.verdict.rank<2)),top=Math.max(1,...pts.map(weight));
+  heat=L.heatLayer(pts.map(l=>[l.lat,l.lng,Math.max(.15,Math.log(weight(l)+1)/Math.log(top+1))]),{radius:24,blur:18,maxZoom:11}).addTo(view);
+  pts.filter(visible).forEach(l=>{
+    const birds=byCount(l.birds),brief=birds.slice(0,5);
+    if(pick)birds.slice(5).forEach(b=>{if(speciesKey(b)===pick)brief.push(b)});
+    const p=el("div");p.append(el("strong",l.locName),el("div",l.verdict.tag),el("div",l.verdict.why),el("div",brief.map(line).join("; ")),el("div",l.lat.toFixed(5)+", "+l.lng.toFixed(5)));
     const pin=L.circleMarker([l.lat,l.lng],{radius:6,weight:2,color:["#1f6b3a","#8a5a00","#9b2c22"][l.verdict.rank],fillOpacity:.5});
     p.append(spotDetails(l,()=>{const open=pin.getPopup&&pin.getPopup();if(open)open.update()}));
     pin.bindPopup(p,{maxHeight:300,maxWidth:260}).addTo(pins);
@@ -762,10 +781,44 @@ function drawMap(center,mi){
   return true;
 }
 
+const countOf=(l,key)=>l.birds.reduce((n,b)=>n+(speciesKey(b)===key?b.howMany||(b.inat?1:0):0),0);
+
+function fillSpecies(){
+  const found=new Map();
+  shown.forEach(l=>new Map(l.birds.map(b=>[speciesKey(b),speciesName(b)])).forEach((name,key)=>{
+    const s=found.get(key)||{name,spots:0};s.spots++;found.set(key,s);
+  }));
+  const list=$("species");list.textContent="";
+  list.add(new Option("All species",""));
+  [...found].sort((a,b)=>a[1].name.localeCompare(b[1].name)).forEach(([key,s])=>list.add(new Option(s.name+" ("+s.spots+" spot"+(s.spots>1?"s":"")+")",key)));
+  $("filterstatus").textContent="";$("filterbox").hidden=!found.size;
+}
+
+// A species can show up at spots outside the main list, so check their closures when picked.
+let filterRun=0;
+async function filterSpecies(){
+  const run=++filterRun,pick=picked_(),note=t=>$("filterstatus").textContent=t;
+  render();if(!$("mapbox").hidden)drawMap();
+  if(!pick)return note("");
+  const spots=shown.filter(hasPick),count=spots.length+" spot"+(spots.length===1?"":"s")+" with this species.";
+  const todo=spots.filter(l=>l.land===undefined&&l.verdict.rank<2).sort((a,b)=>countOf(b,pick)-countOf(a,pick)).slice(0,LIMIT);
+  note(count+(todo.length?" Checking closures…":""));
+  if(!todo.length)return;
+  await pool(todo,4,async l=>{
+    if(run!==filterRun)return;
+    l.checking=l.checking||landAt(l);
+    const land=await l.checking;l.land=land;l.verdict=judge(l,land);
+  });
+  if(run!==filterRun)return;
+  render();if(!$("mapbox").hidden)drawMap();
+  const left=spots.filter(l=>l.land===undefined&&l.verdict.rank<2).length,failed=todo.filter(l=>l.land===null).length;
+  note(count+(failed?" Closure check failed for "+failed+" spot(s).":"")+(left?" "+left+" spot(s) still show closures not checked.":""));
+}
+
 function render(){
   const box=$("results");box.textContent="";
   const order=(a,b)=>a.verdict.rank-b.verdict.rank||(a.verdict.warn||0)-(b.verdict.warn||0)||b.total-a.total;
-  const listed=shown.filter(l=>l.listed).sort(order);
+  const listed=shown.filter(visible).sort(order);
   listed.filter(l=>l.verdict.rank<2).forEach(l=>box.append(card(l)));
   const skip=listed.filter(l=>l.verdict.rank===2);
   if(skip.length){const d=el("details");d.append(el("summary","Skipped: known or likely closed ("+skip.length+")"));skip.forEach(l=>d.append(card(l)));box.append(d)}
@@ -779,7 +832,7 @@ async function search(){
   if(mode==="past"&&!(date&&date<="2025-12-31"))return status("Pick a date on or before Dec 31, 2025.");
   const mi=+$("miles").value;
   if(key)store.set("df_key",key);store.set("df_pos",$("pos").value);
-  $("go").disabled=true;stop=false;$("stop").hidden=mode!=="past";$("results").textContent="";$("mapbox").hidden=true;shown=[];
+  $("go").disabled=true;stop=false;$("stop").hidden=mode!=="past";$("results").textContent="";$("mapbox").hidden=true;shown=[];filterRun++;fillSpecies();
   try{
     status("Finding the search center…");
     const{lat,lng}=await center();
@@ -805,7 +858,7 @@ async function search(){
       status("Checking closures "+(++n)+" of "+top.length+"…");
     });
     all.filter(l=>l.verdict.rank===2).sort((a,b)=>b.total-a.total).slice(0,20).forEach(l=>l.listed=true);
-    shown=all;render();
+    shown=all;fillSpecies();render();
     const mapped=all.length?drawMap([lat,lng],mi):true;
     let msg=all.length?all.length+" locations.":"No waterfowl reports returned.";
     if(w)msg+=" eBird records from "+short(w.from)+" to "+short(w.to)+"."+(w.cut?" eBird records after Dec 31, 2025 aren't available here; pick a date in 2024 for a full window.":"");
@@ -829,6 +882,7 @@ $("go").onclick=search;
 $("stop").onclick=()=>{stop=true;$("stop").hidden=true;$("status").textContent="Stopping…"};
 $("mode").onchange=()=>$("pastbox").hidden=$("mode").value!=="past";
 $("showskip").onchange=()=>drawMap();
+$("species").onchange=filterSpecies;
 $("key").value=store.get("df_key")||"";
 if(store.get("df_pos"))$("pos").value=store.get("df_pos");
 for(const[c,v]of Object.entries(STATES))$("state").add(new Option(v.name,c));
