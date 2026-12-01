@@ -39,11 +39,21 @@ strong{display:inline-block;margin-top:6px}
 #map.full .leaflet-top.leaflet-left{top:calc(env(safe-area-inset-top) + 62px);left:env(safe-area-inset-left)}
 #map.full .leaflet-bottom{bottom:env(safe-area-inset-bottom)}
 body.mapopen{overflow:hidden}
-.chk{display:flex;gap:8px;align-items:center;color:var(--ink)}.chk input{width:24px;min-height:24px}
+#layerbtn,#layerpanel,#layernote{position:absolute;z-index:1100;background:#fff;color:#17201c;box-shadow:0 1px 6px #0008}
+#layerbtn,#layerpanel{display:none;right:calc(env(safe-area-inset-right) + 10px)}
+#layerbtn{top:calc(env(safe-area-inset-top) + 10px);height:48px;font-weight:600}
+#layerpanel{top:calc(env(safe-area-inset-top) + 66px);width:260px;max-width:calc(100% - 20px);max-height:60%;overflow:auto;border-radius:10px;padding:6px 12px;cursor:auto;font-size:15px}
+#layerpanel label{color:#17201c;font-size:15px;margin:8px 0}
+.swatch{width:14px;height:14px;border:2px solid;flex:none}
+#map.full #layerbtn,#map.full #layerpanel.show{display:block}
+#layernote{left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom) + 34px);border-radius:8px;padding:6px 10px;font-size:13px;pointer-events:none}
+#layernote:empty{display:none}
+.leaflet-popup-content .landrow{border-top:1px solid #ccc;margin-top:6px;padding-top:4px}
+.chk{display:flex;gap:8px;align-items:center;color:var(--ink)}.chk input{width:24px;min-height:24px;flex:none}
 </style>
 </head>
 <body>
-<h1>Duck Finder 2000 <span class="mute">v9</span></h1>
+<h1>Duck Finder 2000 <span class="mute">v10</span></h1>
 
 <div class="card">
   <label for="key">eBird API key (stays in this browser; sent only to eBird)</label>
@@ -95,7 +105,7 @@ body.mapopen{overflow:hidden}
 </details>
 
 <p class="mute">Sightings: <a href="https://www.inaturalist.org">iNaturalist</a>. Place search: © OpenStreetMap contributors. Weather: National Weather Service.</p>
-<p class="mute">Bird data: <a href="https://ebird.org">eBird.org</a>, Cornell Lab of Ornithology. Past records: eBird Observation Dataset via <a href="https://www.gbif.org/dataset/4fa7b334-ce0d-4e88-aaae-2e0c138d049e">GBIF</a>, CC BY 4.0. Land data: MassGIS and the USGS Protected Areas Database. "Likely open" is only given in Massachusetts. Closure checks cover listed spots and miss town bylaws, posted private land and some state rules. State outlines: U.S. Census Bureau. For personal, non-commercial use. Labels are scouting hints, not legal permission. Confirm boundaries, town bylaws, distance rules and current state and federal regulations before hunting.</p>
+<p class="mute">Bird data: <a href="https://ebird.org">eBird.org</a>, Cornell Lab of Ornithology. Past records: eBird Observation Dataset via <a href="https://www.gbif.org/dataset/4fa7b334-ce0d-4e88-aaae-2e0c138d049e">GBIF</a>, CC BY 4.0. Land data: MassGIS and the USGS Protected Areas Database. Map layers: MassGIS, NYS ITS, NYSDEC and NH GRANIT. "Likely open" is only given in Massachusetts. Closure checks cover listed spots and miss town bylaws, posted private land and some state rules. State outlines: U.S. Census Bureau. For personal, non-commercial use. Labels are scouting hints, not legal permission. Confirm boundaries, town bylaws, distance rules and current state and federal regulations before hunting.</p>
 
 <script>
 "use strict";
@@ -785,8 +795,145 @@ function makeMap(){
   pins=L.layerGroup().addTo(view);
   const x=el("button","×");x.id="mapclose";x.type="button";x.setAttribute("aria-label","Close full screen map");
   $("map").append(x);L.DomEvent.disableClickPropagation(x);
-  x.onclick=()=>{view.closePopup();fullMap(false)};
-  view.on("click",()=>{if(!$("map").classList.contains("full"))fullMap(true)});
+  x.onclick=()=>{view.closePopup();$("layerpanel").classList.remove("show");fullMap(false)};
+  view.on("click",e=>{if(!$("map").classList.contains("full"))return fullMap(true);landPopup(e.latlng)});
+  makeLayers();
+}
+
+// Land layers: property lines, wildlife areas and other public land.
+const LAYERS=[["parcels","Property lines and owners","#ffffff"],["wma","Wildlife management areas","#ffd400"],["public","Other public and conservation land","#3fb6ff"]];
+const CLOSEDCOLOR="#ff4d4d";
+const ZOOM={parcels:16,land:12};
+// Rough state boxes (west, south, east, north) decide which services to ask.
+// New York has a second box for the city and Long Island, so central Massachusetts doesn't match.
+const BOX={MA:[[-73.51,41.23,-69.9,42.89]],NH:[[-72.56,42.69,-70.6,45.31]],NY:[[-79.77,41,-73.24,45.02],[-74.3,40.49,-71.85,41.2]]};
+const NYGIS="https://gisservices.its.ny.gov/arcgis/rest/services/NYS_Tax_Parcels_Public/FeatureServer/1/query";
+const NYDEC="https://gisservices.dec.ny.gov/arcgis/rest/services/dil/dil_land_activities/MapServer/0/query";
+const NHPAR="https://granit24a.sr.unh.edu/hosting/rest/services/Hosted/CAD_ParcelMosaic/FeatureServer/1/query";
+const NHCON="https://nhgeodata.unh.edu/nhgeodata/rest/services/EC/Conservation/MapServer/1/query";
+const WMANAME=/wildlife management area|\bWMA\b/i;
+// Attribute lookup that ignores upper or lower case.
+const get_=(a,k)=>{const f=Object.keys(a).find(x=>x.toLowerCase()===k.toLowerCase());return f&&a[f]!=null?String(a[f]).trim():""};
+const join=(...v)=>v.filter(Boolean).join(", ");
+
+const SOURCES={
+parcels:{
+ MA:{url:"https://services1.arcgis.com/hGdibHYSPO59RG1h/arcgis/rest/services/Massachusetts_Property_Tax_Parcels/FeatureServer/0/query",fields:"OWNER1,SITE_ADDR,CITY,USE_DESC",
+  info:a=>({title:"Owner: "+(get_(a,"OWNER1")||"not listed"),lines:[join(get_(a,"SITE_ADDR"),get_(a,"CITY")),get_(a,"USE_DESC")]})},
+ NY:{url:NYGIS,fields:"*",
+  info:a=>({title:"Owner: "+(join(get_(a,"PRIMARY_OWNER"),get_(a,"ADD_OWNER"))||"not listed"),lines:[join(get_(a,"PARCEL_ADDR"),get_(a,"MUNI_NAME"))]})},
+ NH:{url:NHPAR,fields:"*",
+  info:a=>({title:"Name on parcel record: "+(get_(a,"name")||"not listed"),lines:[join(get_(a,"streetaddress"),get_(a,"town")),"This may not be the owner. Confirm with the town."]})}
+},
+land:{
+ MA:{url:GIS,fields:"SITE_NAME,FEE_OWNER,MANAGER,OWNER_ABRV,MANAGR_ABRV,PRIM_PURP,PUB_ACCESS,TOWN_ID",
+  info:a=>{
+   const rule=maRule(a),wma=WMANAME.test(a.SITE_NAME||"")||/fish(eries)? (and|&) (game|wildlife(?! service))|\bDF[GW]\b/i.test((a.FEE_OWNER||"")+" "+(a.MANAGER||""));
+   return{kind:wma?"wma":"public",closed:!!rule&&rule.rank===2,title:a.SITE_NAME||"Unnamed protected land",lines:[join(a.FEE_OWNER,a.MANAGER!==a.FEE_OWNER&&a.MANAGER),rule?rule.why:"",a.PUB_ACCESS==="N"?"Mapped as not open to the public":""]};
+  }},
+ NY:{url:NYDEC,fields:"*",
+  info:a=>({kind:/wildlife management/i.test(get_(a,"CATEGORY"))?"wma":"public",title:get_(a,"FACILITY")||get_(a,"UNIT")||"DEC land",lines:["NY DEC: "+(get_(a,"CATEGORY")||"category not listed")]})},
+ NH:{url:NHCON,fields:"*",
+  info:a=>{const name=get_(a,"NAME")||get_(a,"P_NAME");return{kind:WMANAME.test(name+" "+get_(a,"P_NAME"))?"wma":"public",title:name||"Conservation or public land",lines:[get_(a,"P_NAME")!==name?get_(a,"P_NAME"):"","NH conservation and public land. Check whether hunting is allowed."]}}}
+}
+};
+
+let drawn=[],landRun=0,landTimer=0,shapesOn=null;
+const layerOn=k=>$("layer-"+k).checked;
+
+function makeLayers(){
+  view.createPane("land").style.zIndex=350;view.getPane("land").style.pointerEvents="none";
+  shapesOn=L.layerGroup().addTo(view);
+  const b=el("button","Layers"),panel=el("div"),note=el("div");
+  b.id="layerbtn";b.type="button";panel.id="layerpanel";note.id="layernote";note.setAttribute("role","status");
+  b.onclick=()=>panel.classList.toggle("show");
+  const saved=(store.get("df_layers")||"").split(",");
+  LAYERS.forEach(([key,label,color])=>{
+    const row=el("label",null,"chk"),box=el("input"),dot=el("span",null,"swatch");
+    box.type="checkbox";box.id="layer-"+key;box.checked=saved.includes(key);
+    dot.style.borderColor=key==="parcels"?"#777":color;dot.style.background=color;
+    box.onchange=()=>{store.set("df_layers",LAYERS.map(x=>x[0]).filter(layerOn).join(","));view.closePopup();loadLand()};
+    row.append(box,dot,label);panel.append(row);
+  });
+  const red=el("div",null,"chk"),dot=el("span",null,"swatch");dot.style.borderColor=dot.style.background=CLOSEDCOLOR;
+  red.append(dot,"Red: known closed (Massachusetts only)");
+  panel.append(red,el("p","Tap the map for details. Property lines need close zoom. Boundaries are approximate and public land isn't always open to hunting.","mute"));
+  $("map").append(b,panel,note);
+  [b,panel].forEach(e=>{L.DomEvent.disableClickPropagation(e);L.DomEvent.disableScrollPropagation(e)});
+  view.on("moveend",()=>{clearTimeout(landTimer);landTimer=setTimeout(loadLand,500)});
+}
+
+async function askShapes(src,bounds){
+  const size=view.getSize(),perPixel=(bounds.getEast()-bounds.getWest())/size.x;
+  const q=new URLSearchParams({where:"1=1",geometry:[bounds.getWest(),bounds.getSouth(),bounds.getEast(),bounds.getNorth()].join(","),geometryType:"esriGeometryEnvelope",inSR:"4326",outSR:"4326",spatialRel:"esriSpatialRelIntersects",outFields:src.fields,returnGeometry:"true",maxAllowableOffset:perPixel.toFixed(7),geometryPrecision:"6",resultRecordCount:"1000",f:"json"});
+  const r=await fetch(src.url+"?"+q,{signal:AbortSignal.timeout(TIMEOUT)}),j=await r.json();
+  if(!r.ok||j.error||!j.features)throw new Error("land layer failed");
+  return j;
+}
+
+async function loadLand(){
+  const run=++landRun,note=t=>$("layernote").textContent=t;
+  const wantParcels=layerOn("parcels"),wantLand=layerOn("wma")||layerOn("public");
+  const clear=()=>{shapesOn.clearLayers();drawn=[]};
+  if(!wantParcels&&!wantLand){clear();return note("")}
+  const zoom=view.getZoom(),b=view.getBounds(),messages=[],jobs=[];
+  if(wantParcels&&zoom<ZOOM.parcels)messages.push("Zoom in closer for property lines.");
+  if(wantLand&&zoom<ZOOM.land)messages.push("Zoom in for land boundaries.");
+  const states=Object.keys(BOX).filter(c=>BOX[c].some(([w,s,e,n])=>b.getWest()<e&&b.getEast()>w&&b.getSouth()<n&&b.getNorth()>s));
+  states.forEach(st=>{
+    if(wantParcels&&zoom>=ZOOM.parcels)jobs.push({group:"parcels",st});
+    if(wantLand&&zoom>=ZOOM.land)jobs.push({group:"land",st});
+  });
+  if(!states.length)messages.push("Land layers cover Massachusetts, New York and New Hampshire only.");
+  if(!jobs.length){clear();return note(messages.join(" "))}
+  note(["Loading land layers…",...messages].join(" "));
+  const found=[],failed=[];let cut=false,parcels=0;
+  await Promise.all(jobs.map(async({group,st})=>{
+    const src=SOURCES[group][st];
+    try{
+      const j=await askShapes(src,b);if(j.exceededTransferLimit)cut=true;
+      j.features.forEach(f=>{
+        const rings=f.geometry&&f.geometry.rings;if(!rings)return;
+        const info=src.info(f.attributes),kind=group==="parcels"?"parcels":info.kind;
+        if(group==="parcels")parcels++;
+        if(layerOn(kind))found.push({...info,kind,st,rings});
+      });
+    }catch(e){failed.push(st+(group==="parcels"?" property lines":" public land"))}
+  }));
+  if(run!==landRun)return;
+  clear();
+  // Parcels draw last so their lines stay visible over shaded land.
+  found.sort((x,y)=>(x.kind==="parcels")-(y.kind==="parcels")).forEach(f=>{
+    const color=f.closed?CLOSEDCOLOR:LAYERS.find(x=>x[0]===f.kind)[2],line=f.kind==="parcels";
+    L.polygon(f.rings.map(r=>r.map(([x,y])=>[y,x])),{pane:"land",interactive:false,color,weight:line?1:2,fillOpacity:line?0:.22}).addTo(shapesOn);
+  });
+  drawn=found;
+  if(failed.length)messages.push("Didn't load: "+failed.join(", ")+".");
+  if(cut)messages.push("Too many shapes to show them all. Zoom in.");
+  if(wantParcels&&zoom>=ZOOM.parcels&&!parcels&&!failed.length)messages.push("No property lines returned here. Some New York counties and New Hampshire areas aren't included.");
+  note(messages.join(" "));
+}
+
+// Even-odd test, which also handles holes.
+function inRings(rings,lng,lat){
+  let inside=false;
+  for(const ring of rings)for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+    const[a,b]=ring[i],[c,d]=ring[j];
+    if((b>lat)!==(d>lat)&&lng<(c-a)*(lat-b)/(d-b)+a)inside=!inside;
+  }
+  return inside;
+}
+function landPopup(at){
+  $("layerpanel").classList.remove("show");
+  const hits=drawn.filter(f=>layerOn(f.kind)&&inRings(f.rings,at.lng,at.lat)).sort((x,y)=>(y.kind==="parcels")-(x.kind==="parcels"));
+  if(!hits.length)return;
+  const box=el("div");
+  hits.slice(0,6).forEach(f=>{
+    const row=el("div",null,"landrow");row.append(el("strong",f.title));
+    f.lines.filter(Boolean).forEach(t=>row.append(el("div",t)));box.append(row);
+  });
+  box.append(el("div",at.lat.toFixed(5)+", "+at.lng.toFixed(5),"landrow"),el("div","Approximate boundaries. Not permission to hunt."));
+  L.popup({maxHeight:280,maxWidth:260}).setLatLng(at).setContent(box).openOn(view);
 }
 function drawMap(center,mi){
   if(!window.L||!L.heatLayer){$("mapbox").hidden=true;return false}
@@ -802,7 +949,8 @@ function drawMap(center,mi){
     const birds=byCount(l.birds),brief=birds.slice(0,5);
     if(pick)birds.slice(5).forEach(b=>{if(speciesKey(b)===pick)brief.push(b)});
     const p=el("div");p.append(el("strong",l.locName),el("div",l.verdict.tag),el("div",l.verdict.why),el("div",brief.map(line).join("; ")),el("div",l.lat.toFixed(5)+", "+l.lng.toFixed(5)));
-    const pin=L.circleMarker([l.lat,l.lng],{radius:7,weight:2,color:"#fff",fillColor:["#22c55e","#f59e0b","#ef4444"][l.verdict.rank],fillOpacity:.9});
+    const pin=L.circleMarker([l.lat,l.lng],{radius:7,weight:2,color:"#fff",fillColor:["#22c55e","#f59e0b","#ef4444"][l.verdict.rank],fillOpacity:.9,bubblingMouseEvents:false});
+    pin.on("click",()=>{if(!$("map").classList.contains("full"))fullMap(true)});
     p.append(spotDetails(l,()=>{const open=pin.getPopup&&pin.getPopup();if(open)open.update()}));
     pin.bindPopup(p,{maxHeight:300,maxWidth:260}).addTo(pins);
   });
