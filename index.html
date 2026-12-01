@@ -29,19 +29,21 @@ button.main{background:var(--brand);color:var(--on);border:0;width:100%;font-wei
 ul{padding-left:18px;margin:8px 0}li{margin:3px 0}
 summary{cursor:pointer;padding:10px 0;font-weight:600}
 #status{min-height:1.4em}
+.card a:not(.btn),.leaflet-popup-content a{color:var(--brand)}
+strong{display:inline-block;margin-top:6px}
 .zone{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}#rules .btn{margin-top:10px}
 #map{height:60vh;min-height:320px;border-radius:12px;border:1px solid var(--line);z-index:0}
 .chk{display:flex;gap:8px;align-items:center;color:var(--ink)}.chk input{width:24px;min-height:24px}
 </style>
 </head>
 <body>
-<h1>Duck Finder 2000 <span class="mute">v5</span></h1>
+<h1>Duck Finder 2000 <span class="mute">v7</span></h1>
 
 <div class="card">
   <label for="key">eBird API key (stays in this browser; sent only to eBird)</label>
   <input id="key" type="password" autocomplete="off" autocapitalize="off">
-  <label for="pos">Search center (latitude, longitude)</label>
-  <input id="pos" value="42.4487, -71.8773" inputmode="text">
+  <label for="pos">Search center: town or city (or latitude, longitude)</label>
+  <input id="pos" value="Princeton, MA" autocapitalize="words">
   <button id="gps" type="button" style="width:100%;margin-top:8px">Use my location</button>
   <div class="row">
     <div><label for="miles">Distance</label>
@@ -54,6 +56,7 @@ summary{cursor:pointer;padding:10px 0;font-weight:600}
   <button id="go" class="main" type="button">Find ducks and geese</button>
   <button id="stop" type="button" style="width:100%;margin-top:8px" hidden>Stop loading and show results</button>
   <p id="status" class="mute" role="status"></p>
+  <div id="place" class="mute" role="status"></div>
 </div>
 
 <details id="rulesbox" class="card" open>
@@ -71,12 +74,22 @@ summary{cursor:pointer;padding:10px 0;font-weight:600}
 </div>
 <div id="results"></div>
 
-<p class="mute">Bird data: <a href="https://ebird.org">eBird.org</a>, Cornell Lab of Ornithology. Past records: eBird Observation Dataset via <a href="https://www.gbif.org/dataset/4fa7b334-ce0d-4e88-aaae-2e0c138d049e">GBIF</a>, CC BY 4.0. Land data: MassGIS. "Likely open" is only checked in Massachusetts. State outlines: U.S. Census Bureau. For personal, non-commercial use. Labels are scouting hints, not legal permission. Confirm boundaries, town bylaws, distance rules and current state and federal regulations before hunting.</p>
+<details class="card"><summary><strong>Other places to check for ducks</strong></summary>
+  <p><a href="https://www.ducks.org/hunting/waterfowl-migration" target="_blank" rel="noopener">Ducks Unlimited migration reports and map</a></p>
+  <p><a href="http://centralmassbirds.com" target="_blank" rel="noopener">Central Mass Bird Update</a></p>
+  <p><a href="https://dashboard.birdcast.info/region/US-MA" target="_blank" rel="noopener">BirdCast Massachusetts migration dashboard</a> (night migration of birds in general)</p>
+  <p><a href="https://www.birdweather.com/" target="_blank" rel="noopener">BirdWeather listening stations</a></p>
+  <p><a href="https://migbirdapps.fws.gov/mbdc/databases/mwi/mwidb.asp" target="_blank" rel="noopener">USFWS Mid-Winter Waterfowl Survey</a> (past years)</p>
+</details>
+
+<p class="mute">Sightings: <a href="https://www.inaturalist.org">iNaturalist</a>. Place search: © OpenStreetMap contributors. Weather: National Weather Service.</p>
+<p class="mute">Bird data: <a href="https://ebird.org">eBird.org</a>, Cornell Lab of Ornithology. Past records: eBird Observation Dataset via <a href="https://www.gbif.org/dataset/4fa7b334-ce0d-4e88-aaae-2e0c138d049e">GBIF</a>, CC BY 4.0. Land data: MassGIS and the USGS Protected Areas Database. "Likely open" is only given in Massachusetts. Closure checks cover listed spots and miss town bylaws, posted private land and some state rules. State outlines: U.S. Census Bureau. For personal, non-commercial use. Labels are scouting hints, not legal permission. Confirm boundaries, town bylaws, distance rules and current state and federal regulations before hunting.</p>
 
 <script>
 "use strict";
 const EBIRD="https://api.ebird.org/v2";
 const GIS="https://gis.eea.mass.gov/server/rest/services/Protected_and_Recreational_OpenSpace_Polygons/FeatureServer/0/query";
+const PADUS="https://services.arcgis.com/v01gqwM5QqNysAAi/ArcGIS/rest/services/Public_Access/FeatureServer/0/query";
 const WATERFOWL=/\b[\w'-]*(Goose|Swan|Duck|Mallard|Teal|Wigeon|Gadwall|Pintail|Shoveler|Canvasback|Redhead|Scaup|Eider|Scoter|Bufflehead|Goldeneye|Merganser|Brant)\b/i;
 const $=id=>document.getElementById(id);
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
@@ -98,7 +111,7 @@ function circles(lat,lng,mi){
 
 async function pool(items,n,fn){let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<items.length){const k=i++;await fn(items[k],k)}}))}
 
-// Known closures from research on 2026-11-30.
+// Closures matched by place name.
 const near=(o,a,b)=>miles(o.lat,o.lng,a,b)<4;
 const CLOSED=[
  [o=>/quabbin/i.test(o.locName),"Quabbin: no waterfowl hunting"],
@@ -111,29 +124,15 @@ const CLOSED=[
  [o=>/cemetery|memorial park|university|college|\bschool\b|\byard\b/i.test(o.locName),"Cemetery, campus or yard: skip"]
 ];
 
-function judge(loc,land){
-  for(const[test,why]of CLOSED)if(test(loc))return{rank:2,cls:"no",tag:"Skip",why};
-  const text=[loc.locName].concat((land||[]).flatMap(a=>[a.SITE_NAME,a.FEE_OWNER,a.MANAGER])).join(" | ");
-  if(/sanctuary/i.test(text))return{rank:1,cls:"check",tag:"Check first",why:"Named a sanctuary, which often means no hunting"};
-  if(/water (supply|department|district)|water supply protection/i.test(text))return{rank:1,cls:"check",tag:"Check first",why:"Possible water supply land"};
-  if(loc.state&&loc.state!=="MA")return{rank:1,cls:"check",tag:"Check first",why:"Land and closures aren't checked in "+STATES[loc.state].name};
-  const owned=(land||[]).map(x=>[x.SITE_NAME,x.FEE_OWNER,x.MANAGER].join(" | ")).join(" | ");
-  if(/wildlife management area|\bWMA\b|fish(eries)? (and|&) (game|wildlife)|\bDF[GW]\b/i.test(owned))return{rank:0,cls:"open",tag:"Likely open: Massachusetts wildlife land",why:"Confirm the boundary covers where you will stand or float"};
-  if(land===undefined)return{rank:1,cls:"check",tag:"Check first",why:"Land not checked yet"};
-  return{rank:1,cls:"check",tag:"Check first",why:land===null?"State land lookup failed":"Massachusetts map shows no state wildlife land at this point"};
-}
-
-async function landAt(o){
-  const q=new URLSearchParams({geometry:o.lng+","+o.lat,geometryType:"esriGeometryPoint",inSR:"4326",spatialRel:"esriSpatialRelIntersects",outFields:"SITE_NAME,FEE_OWNER,MANAGER",returnGeometry:"false",f:"json"});
-  try{const r=await fetch(GIS+"?"+q,{signal:AbortSignal.timeout(TIMEOUT)});const j=await r.json();if(!r.ok||j.error)return null;return j.features.map(f=>f.attributes)}catch(e){return null}
-}
-
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
 
 function card(l){
   const c=el("div",null,"card");
   c.append(el("h2",l.locName),el("div",l.verdict.tag,"tag "+l.verdict.cls),el("div",l.verdict.why,"mute"));
-  const owners=[...new Set((l.land||[]).map(a=>[a.SITE_NAME,a.FEE_OWNER].filter(Boolean).join(", ")))].filter(Boolean);
+  const v=l.verdict;
+  if(v.nearby)c.append(el("div",v.nearby,"tag check"));
+  if(v.src){const a=el("a","Source: "+v.src[0],"mute");a.href=v.src[1];a.target="_blank";a.rel="noopener";c.append(a)}
+  const owners=[...new Set(((l.land&&l.land.at)||[]).map(a=>[a.SITE_NAME||a.Unit_Nm,a.FEE_OWNER||a.Mang_Name].filter(Boolean).join(", ")))].filter(Boolean);
   if(owners.length)c.append(el("div","Land at point: "+owners.join("; "),"mute"));
   const gps=l.lat.toFixed(5)+", "+l.lng.toFixed(5);
   c.append(el("p",l.dist.toFixed(0)+" mi away · "+gps,"mute"));
@@ -145,9 +144,11 @@ function card(l){
   const row=el("div",null,"row"),copy=el("button","Copy GPS"),map=el("a","Map","btn"),list=el("a","Checklist","btn");
   copy.type="button";copy.onclick=async()=>{try{await navigator.clipboard.writeText(gps);copy.textContent="Copied"}catch(e){copy.textContent="Press and hold GPS"}};
   map.href="https://www.google.com/maps/search/?api=1&query="+l.lat+"%2C"+l.lng;
-  const sid=l.birds[0].subId;if(sid)list.href="https://ebird.org/checklist/"+encodeURIComponent(sid);
+  const sid=(l.birds.find(b=>b.subId)||{}).subId,record=(l.birds.find(b=>b.url)||{}).url;
+  if(sid)list.href="https://ebird.org/checklist/"+encodeURIComponent(sid);
+  else if(record&&record.startsWith("https://")){list.textContent="iNaturalist";list.href=record}
   map.target=list.target="_blank";map.rel=list.rel="noopener";
-  row.append(copy,map);if(sid)row.append(list);c.append(row);
+  row.append(copy,map);if(list.href)row.append(list);c.append(spotDetails(l),row);
   return c;
 }
 
@@ -287,9 +288,10 @@ async function tiger(params){
 let detectRun=0;
 async function updateRules(){
   const run=++detectRun,chosen=$("state").value;
-  if(chosen){$("where").textContent="Showing the state you chose.";return showRules(chosen)}
-  const[lat,lng]=$("pos").value.split(",").map(Number);
+  if(chosen){$("where").textContent="Showing the state you chose.";center().catch(()=>{});return showRules(chosen)}
   $("where").textContent="Finding the state for this location…";$("rules").textContent="";
+  let lat,lng;
+  try{({lat,lng}=await center())}catch(e){if(run!==detectRun)return;$("where").textContent=e.message;return showRules()}
   try{
     const f=await tiger({geometry:lng+","+lat,geometryType:"esriGeometryPoint",returnGeometry:"false"});
     if(run!==detectRun)return;
@@ -315,16 +317,326 @@ function stateOf(shapes,lat,lng){
   return null;
 }
 
+// Closure rules checked Dec 1, 2026.
+const SRC={
+ dcr:["DCR hunting rules (302 CMR 12.11)","https://www.mass.gov/doc/302-cmr-1200-parks-and-recreation-rules/download"],
+ dwsp:["DCR watershed hunting information","https://www.mass.gov/info-details/dcr-watershed-hunting-and-trapping-information"],
+ audubon:["Mass Audubon property rules","https://www.massaudubon.org/places-to-explore/property-regulations"],
+ ttor:["Trustees hunting policy","https://thetrustees.org/wp-content/uploads/2023/03/trustees-hunting-policy.pdf"],
+ meadows:["Great Meadows refuge hunting","https://www.fws.gov/refuge/great-meadows/visit-us/activities/hunting"],
+ oxbow:["Oxbow refuge hunting","https://www.fws.gov/refuge/oxbow/visit-us/activities/hunting"],
+ assabet:["Assabet River refuge hunting","https://fws.gov/refuge/assabet-river/visit-us/activities/hunting"],
+ federal:["Hunting on federal lands in Massachusetts","https://www.mass.gov/info-details/hunting-on-federal-lands-in-massachusetts"],
+ wma:["Wildlife Management Area rules","https://www.mass.gov/info-details/wildlife-management-area-regulations"]
+};
+// DCR properties closed to hunting, 302 CMR 12.11(3) and (4).
+const DCR_CLOSED=/ames nowell|warton swann|ashland state park|bates memorial|borderland|bradley (w\.? )?palmer|bristol.?blake|callahan state|cape cod rail trail|chicopee (memorial )?state park|cochituate state|cushing memorial|daughters of (the )?american revolution|\bD\.?A\.?R\.? state forest|demarest lloyd|dighton rock|halibut point|hampton ponds|hopkinton state park|maudslay|(mount|mt\.?) everett|(mount|mt\.?) tom state|nickerson state|nobscot|purgatory chasm|quinsigamond state|robinson state park|skinner state|standish monument|wahconah falls|(lynn|lowell|lawrence|roxbury|holyoke|fall river|gardner) heritage|whitehall state park|walden pond|prospect hill.*rowley/i;
+const DCR_PARTLY=/great brook farm|charles river.*medfield|medfield state hospital|(mount|mt\.?) washington state forest|federated women|harold parker|greylock|willowdale|lowell.?dracut|wompatuck|webb memorial/i;
+// Towns where every DCR property is closed to hunting (MassGIS town numbers).
+const DCR_TOWNS=new Set([10,26,35,40,46,49,50,57,73,78,93,131,142,163,165,176,178,189,196,199,207,243,248,262,274,284,291,305,308,314,317,333,335,336,344,346]);
+const TTOR_OPEN=/ashintully|bear swamp|bear'?s den|becket quarry|bridge island meadow|bryant homestead|bullitt|chapel brook|chesterfield gorge|copicut woods|cormier woods|doane'?s falls|dry hill|elliott? laurel|hales brook|glendale falls|goose pond|jacobs hill|jewell? hill|lyman|mashpee river|mclennan|medfield meadow|monument mountain|notchview|petticoat hill|pine and hemlock|questing|rock house|royalston falls|swift river|tantiusques|tantausquies|tully|tyringham cobble/i;
+
+const stop_=(why,src)=>({rank:2,cls:"no",tag:"Skip: closed",why,src});
+const limit=(why,src)=>({rank:1,warn:1,cls:"check",tag:"Restrictions apply",why,src});
+
+// Returns a closure or restriction for one mapped Massachusetts property, or null.
+function maRule(a){
+  const site=a.SITE_NAME||"",who=[a.FEE_OWNER,a.MANAGER,a.OWNER_ABRV,a.MANAGR_ABRV].filter(Boolean).join(" | "),name=site||"this property";
+  const dcr=/\bDCR\b|conservation (and|&) recreation/i.test(who);
+  if(/mass(achusetts|\.)? audubon/i.test(who))return stop_(name+": Mass Audubon prohibits hunting",SRC.audubon);
+  if(/cemetery/i.test(site))return stop_(name+": cemetery");
+  if(/\bschool\b|playground|golf|ball ?field|playfield/i.test(site))return stop_(name+": school, playground, ball field or golf course");
+  if(dcr&&(/water supply|\bDWSP\b|watershed/i.test(who)||a.PRIM_PURP==="W"))return stop_(name+": state water supply land, where waterfowl hunting is generally not allowed. A few mapped exceptions exist.",SRC.dwsp);
+  if(dcr&&DCR_CLOSED.test(site))return stop_(name+" is closed to hunting or limited to bow",SRC.dcr);
+  if(dcr&&/great brook farm/i.test(site)&&+a.TOWN_ID===51)return stop_(name+": closed in Carlisle",SRC.dcr);
+  if(dcr&&DCR_TOWNS.has(+a.TOWN_ID))return stop_(name+": all DCR land in this town is closed to hunting",SRC.dcr);
+  if(dcr&&DCR_PARTLY.test(site))return limit(name+": part of this property is closed to hunting",SRC.dcr);
+  if(dcr)return limit(name+": DCR land. No hunting within 500 ft of campsites, picnic or parking areas, swimming areas or buildings.",SRC.dcr);
+  if(/fish (and|&) wildlife service|\bUS?FWS\b|national wildlife refuge/i.test(who+" "+site)){
+    if(/great meadows/i.test(site))return limit("Refuge permit and non-toxic shot needed. Waterfowl only on listed Concord and Sudbury River units.",SRC.meadows);
+    if(/oxbow/i.test(site))return limit("Refuge rules apply. Waterfowl only on North Unit, Hospital Road South and Route 2 South; non-toxic shot.",SRC.oxbow);
+    if(/assabet/i.test(site))return limit("Refuge rules apply. Waterfowl only on Unit C; non-toxic shot.",SRC.assabet);
+    return limit(name+": federal refuge. Hunt only where refuge rules open it.",SRC.federal);
+  }
+  if(/trustees of res/i.test(who))return TTOR_OPEN.test(site)?limit(name+": on the Trustees' 2023 open-to-hunting list. Confirm area and permission.",SRC.ttor):limit(name+": Trustees property not on their 2023 open list. It may be closed or permit only.",SRC.ttor);
+  if(/devens|u\.?s\.? army|department of defense|air force/i.test(who))return limit(name+": military land. Special permission needed.",SRC.federal);
+  if(/corps of engineers|\bACOE\b/i.test(who))return limit(name+": Army Corps land. Check the project office's rules.",SRC.federal);
+  if(/delaney|martin burns|ludlow/i.test(site)&&/wildlife|WMA/i.test(site))return limit(name+": controlled hunt rules apply at certain times",SRC.wma);
+  if(/sanctuary/i.test(site))return limit(name+": named a sanctuary, which often means no hunting");
+  if(a.PRIM_PURP==="W"||/water (supply|department|district)/i.test(who+" "+site))return limit(name+": water supply land, often closed. Ask the water department.");
+  if(a.PUB_ACCESS==="N")return limit(name+": mapped as not open to the public. You'd need permission.");
+  return null;
+}
+// Same idea outside Massachusetts, using the national protected areas map.
+function usRule(a){
+  const name=a.Unit_Nm||"This property",who=name+" "+(a.Mang_Name||"")+" "+(a.Des_Tp||"");
+  if(/cemetery|\bschool\b|playground|golf/i.test(name))return stop_(name+": cemetery, school, playground or golf course");
+  if(/audubon|sanctuary/i.test(who))return limit(name+": Audubon or sanctuary land, often closed to hunting");
+  if(a.Pub_Access==="XA")return limit(name+": mapped as closed to public access");
+  if(/\bFWS\b/.test(a.Mang_Name||""))return limit(name+": federal refuge or wildlife land. Check its hunting rules.");
+  if(a.Pub_Access==="RA")return limit(name+": access is restricted. Permit or permission may be needed.");
+  return null;
+}
+const worst=list=>list.filter(Boolean).sort((x,y)=>y.rank-x.rank)[0];
+
+function judge(loc,land){
+  for(const[test,why]of CLOSED)if(test(loc))return stop_(why);
+  const n=loc.locName;
+  if(/state (park|reservation|forest)|\bS[PRF]\b|heritage|walden pond|nickerson|halibut point|purgatory|borderland|maudslay/i.test(n)&&DCR_CLOSED.test(n)&&(!loc.state||loc.state==="MA"))return stop_("State park closed to hunting",SRC.dcr);
+   if(land===undefined)return{rank:1,cls:"check",tag:"Check first",why:"Closures not checked yet"};
+  if(land===null)return{rank:1,warn:1,cls:"check",tag:"Closure check failed",why:"The land map didn't respond. Search again or check this spot yourself."};
+  const rule=land.src==="us"?usRule:maRule,at=worst(land.at.map(rule));
+  if(at&&at.rank===2)return at;
+  if(!(at&&at.src)&&/audubon|wildlife sanctuary/i.test(n)&&loc.state==="MA")return limit("The name suggests Audubon or sanctuary land, often closed",SRC.audubon);
+  // Closed or restricted land within about 500 ft is worth a warning.
+  const here=new Set(land.at.map(a=>a.SITE_NAME||a.Unit_Nm));
+  const close=worst(land.near.filter(a=>!here.has(a.SITE_NAME||a.Unit_Nm)).map(rule));
+  const nearby=close?"Within about 500 ft: "+close.why:"";
+  if(at)return{...at,nearby};
+  if(/sanctuary/i.test(n))return{...limit("Named a sanctuary, which often means no hunting"),nearby};
+  const wild=land.src==="ma"&&land.at.some(a=>/wildlife management area|\bWMA\b|fish(eries)? (and|&) (game|wildlife(?! service))|\bDF[GW]\b/i.test([a.SITE_NAME,a.FEE_OWNER,a.MANAGER].join(" | ")));
+  if(wild)return{rank:0,cls:"open",tag:"Likely open: Massachusetts wildlife land",why:"Confirm the boundary covers where you will stand or float",src:SRC.wma,nearby};
+  const where=loc.state&&loc.state!=="MA"?" Only the national land map and place names were checked for "+STATES[loc.state].name+".":"";
+  return{rank:1,warn:close?1:0,cls:"check",tag:"No known closure found",why:(land.at.length?"Not confirmed open. Check permission and town rules.":"No mapped protected land at this point (could be water or private land). Check ownership and town rules.")+where,nearby};
+}
+
+async function layer(url,fields,o,meters){
+  const p={geometry:o.lng+","+o.lat,geometryType:"esriGeometryPoint",inSR:"4326",spatialRel:"esriSpatialRelIntersects",outFields:fields,returnGeometry:"false",f:"json"};
+  if(meters){p.distance=meters;p.units="esriSRUnit_Meter"}
+  const r=await fetch(url+"?"+new URLSearchParams(p),{signal:AbortSignal.timeout(TIMEOUT)}),j=await r.json();
+  if(!r.ok||j.error||!j.features)throw new Error("land lookup failed");
+  return j.features.map(f=>f.attributes);
+}
+async function landAt(o){
+  const ask=async src=>{
+    const[url,fields]=src==="ma"?[GIS,"SITE_NAME,FEE_OWNER,MANAGER,OWNER_ABRV,MANAGR_ABRV,PRIM_PURP,PUB_ACCESS,TOWN_ID"]:[PADUS,"Unit_Nm,Mang_Name,Des_Tp,Pub_Access"];
+    const[at,near]=await Promise.all([layer(url,fields,o),layer(url,fields,o,150)]);
+    return{src,at,near};
+  };
+  try{
+    if(o.state&&o.state!=="MA")return await ask("us");
+    const ma=await ask("ma");
+    // State unknown and nothing in the Massachusetts map: try the national one.
+    return o.state||ma.at.length||ma.near.length?ma:await ask("us");
+  }catch(e){return null}
+}
+
+// Central District ponds from the MassWildlife pond map table.
+// Names (alternates split by /) | town | page | average ft | maximum ft | note. Depths read Dec 1, 2026.
+const PONDS=`A1 Site|Westborough|a1-site-stump-pond
+Alum Pond|Sturbridge|alum-big-pond
+Asnacomet Pond/Comet Pond|Hubbardston|asnacomet-comet-pond|29|54
+Badluck Pond|Douglas|badluck-pond
+Bare Hill Pond|Harvard|barehill-pond|6|22
+Barrett Pond|Leominster|barrett-pond-leominster|6|11
+Bartlett Pond|Northborough|bartlett-pond|4|10
+Beaver Pond|Royalston|beaver-pond
+Bell Pond|Worcester|bell-pond
+Brigham Pond|Hubbardston|brigham-pond|6|12
+Browning Pond|Oakham|browning-pond|15|46
+Buffumville Reservoir/Buffumville Lake|Charlton|buffumville-reservoir
+Carbuncle Pond|Oxford|carbuncle-pond
+Cedar Pond|Sturbridge|cedar-pond-sturbridge
+Clamshell Pond|Clinton|clamshell-pond
+Coachlace Pond|Clinton|coachlace-pond
+Coes Reservoir|Worcester|coes-reservoir
+Crow Hills Pond/Crow Hill Pond|Princeton|crows-hill-pond
+Dark Brook Reservoir|Auburn|dark-brook-reservoir
+Demond Pond|Rutland|demond-pond|9|27
+Doane Pond|North Brookfield|doane-pond
+Dunn Pond|Gardner|dunn-pond
+Eames Pond|Paxton|eames-pond|3|6
+East Waushacum Pond|Sterling|east-waushacum-pond|15|40
+Eddy Pond|Auburn|eddy-pond
+Flint Pond|Shrewsbury|flint-pond-shrewsbury|4|21|south basin maximum
+Fort Pond|Lancaster|fort-pond|25|51
+Hardwick Pond|Hardwick|hardwick-pond
+Hopedale Pond|Hopedale|hopedale-pond
+Horse Pond|North Brookfield|horse-pond
+Indian Lake|Worcester|indian-lake
+Jordan Pond|Shrewsbury|jordan-pond
+Lake Chauncy/Chauncy Lake|Westborough|lake-chauncy|14|21
+Lake Denison/Denison Lake|Winchendon|lake-dennison|9|18
+Lake Ellis/Ellis Lake|Athol|lake-ellis|3|12
+Lake Lashaway|North Brookfield|lake-lashaway|12|24
+Lake Quinsigamond|Shrewsbury|lake-quinsigamond|||average 36 ft north basin, 21 ft south; maximum 90 ft
+Lake Ripple|Grafton|lake-ripple
+Lancaster Mill Pond|Clinton|lancaster-mill-pond
+Leadmine Pond|Sturbridge|leadmine-pond
+Long Pond|Rutland|long-pond-rutland|||average 13 ft south basin (maximum 29), 3–4 ft north and middle
+Long Pond|Sturbridge|long-pond-sturbridge
+Manchaug Pond|Sutton|manchaug-pond
+Maple Spring Pond/Peter Carr Pond|Holden|maple-spring-peter-carr-pond|4|7
+Mckinstry Pond|Oxford|mckinstry-pond
+Merino Pond|Dudley|merino-pond
+Mirror Lake|Harvard|mirror-lake
+Moosehorn Pond|Hubbardston|moosehorn-pond|8|21
+Moulton Pond|Rutland|moulton-pond
+Newton Pond|Shrewsbury/Boylston|newton-pond
+Newtown Reservoir|Athol|newtown-reservoir
+Nipmuck Pond|Mendon|nipmuck-pond
+Paradise Pond|Leominster|paradise-pond|4|7
+Patch Reservoir|Worcester|patch-reservoir
+Pout Pond|Uxbridge|pout-pond
+Pratt Pond|Upton|pratt-pond
+Prindle Lake|Charlton|prindle-lake
+Quaboag Pond|Brookfield|quaboag-pond|6|15
+Quacumquasit Pond/South Pond|East Brookfield/Sturbridge|lake-quacumquasit-south-pond
+Riceville Pond|Petersham|riceville-pond-athol
+Robbins Pond|Harvard|robbins-pond-harvard
+Rocky Pond|Boylston|rocky-pond
+Round Meadow Pond|Westminster|round-meadow-pond|3|6
+Silver Lake|Athol|silver-lake-athol
+Silver Lake|Grafton|silver-lake-grafton
+Singletary Pond/Singletary Lake|Sutton|singletary-pond|18|37
+South Meadow Pond|Clinton|south-meadow-and-mossy-ponds|8|21
+Mossy Pond|Clinton|south-meadow-and-mossy-ponds|15|32
+Spectacle Pond|Lancaster|spectacle-pond-lancaster|24|55
+Sudbury Reservoir|Southborough|sudbury-reservoir
+Sugden Reservoir|Spencer|sugden-reservoir
+The Quag|Sterling|the-quag|9|20
+Tully Lake|Royalston|tully-lake
+West Waushacum Pond|Sterling|west-waushacum-pond|16|31
+Wachusett Reservoir|West Boylston|wachusett-reservoir
+Walker Pond|Sturbridge|walker-pond-sturbridge
+Webster Lake|Webster|webster-lake
+Whalom Lake/Lake Whalom|Lunenburg|whalom-lake|19|44
+Whitehall Pond|Rutland|whitehall-pond|7|18
+Whitney Pond|Winchendon|whitney-pond-winchendon|6|31
+Wickaboag Pond|West Brookfield|wickaboag-pond|8|13
+Fitchburg Reservoir|Fitchburg|fitchburg-reservoir|14|23
+Round Meadow Reservoir|Westminster|round-meadow-pond|3|6`.split("\n").map(r=>{const[names,town,slug,avg,max,note]=r.split("|");return{names:names.split("/"),town,url:"https://www.mass.gov/info-details/"+slug,avg,max,note}});
+const POND_MAPS="https://www.mass.gov/info-details/massachusetts-pond-maps";
+const pondsFor=l=>l.state&&l.state!=="MA"?[]:PONDS.filter(p=>p.names.some(n=>new RegExp("\\b"+n+"\\b","i").test(l.locName)));
+
+function out(text,url){const a=el("a",text);a.href=url;a.target="_blank";a.rel="noopener";const p=el("div");p.append(a);return p}
+
+function depthInfo(l){
+  const box=el("div");box.append(el("strong","Water depth"));
+  const found=pondsFor(l);
+  found.forEach(p=>{
+    const text=p.note||(p.avg?"average "+p.avg+" ft, maximum "+p.max+" ft":"average depth not loaded; see the page");
+    box.append(el("div",p.names[0]+" ("+p.town+"): "+text),out("Depth chart page for "+p.names[0]+", "+p.town,p.url));
+  });
+  if(found.length)box.append(el("div","Matched by name, so check the town. Depths are approximate.","mute"));
+  else{
+    box.append(el("div","Average depth: not available for this spot.","mute"));
+    if(l.state==="NH")box.append(out("New Hampshire depth maps","https://www.wildlife.nh.gov/fishing-new-hampshire/nh-bathymetry-maps"));
+    else if(!l.state||l.state==="MA")box.append(out("Massachusetts pond maps",POND_MAPS));
+    box.append(out("Search the web for a depth chart","https://www.google.com/search?q="+encodeURIComponent(l.locName+" "+(l.state?STATES[l.state].name:"")+" depth map")));
+  }
+  return box;
+}
+
+// Five-day outlook from the National Weather Service (free, no key).
+const forecasts=new Map();
+function forecast(l){
+  const at=l.lat.toFixed(4)+","+l.lng.toFixed(4);
+  if(!forecasts.has(at)){
+    const get=async u=>{const r=await fetch(u,{signal:AbortSignal.timeout(TIMEOUT)});if(!r.ok)throw new Error("weather");return r.json()};
+    const p=get("https://api.weather.gov/points/"+at).then(j=>get(j.properties.forecast)).then(j=>j.properties.periods);
+    p.catch(()=>forecasts.delete(at));forecasts.set(at,p);
+  }
+  return forecasts.get(at);
+}
+function weatherInfo(l,done){
+  const box=el("div"),list=el("div","Loading forecast…","mute");
+  box.append(el("strong","5-day outlook"),list);
+  forecast(l).then(all=>{
+    list.textContent="";list.className="";
+    all.map((p,i)=>({p,night:all[i+1]})).filter(x=>x.p.isDaytime).slice(0,5).forEach(({p,night})=>{
+      const day=new Date(p.startTime.slice(0,10)+"T12:00:00Z").toLocaleDateString("en-US",{weekday:"short",month:"numeric",day:"numeric",timeZone:"UTC"});
+      const rain=p.probabilityOfPrecipitation&&p.probabilityOfPrecipitation.value;
+      list.append(el("div",day+": "+p.temperature+"°"+(night&&!night.isDaytime?" / "+night.temperature+"°":"")+p.temperatureUnit+", "+p.shortForecast+", wind "+p.windDirection+" "+p.windSpeed+(rain?", "+rain+"% precip":"")));
+    });
+    list.append(el("div","Source: National Weather Service","mute"));done();
+  }).catch(()=>{list.textContent="The forecast didn't load. Use the AccuWeather link.";done()});
+  box.append(out("Open AccuWeather","https://www.accuweather.com/en/search-locations?query="+l.lat.toFixed(4)+","+l.lng.toFixed(4)));
+  return box;
+}
+function spotDetails(l,done=()=>{}){
+  const box=el("div"),b=el("button","Depth and 5-day weather");b.type="button";b.style.width="100%";
+  b.onclick=()=>{b.disabled=true;box.append(depthInfo(l),weatherInfo(l,done));done()};
+  box.append(b);return box;
+}
+
+// Town or city search (OpenStreetMap Nominatim: one request per second, no autocomplete).
+const COORDS=/^\s*(-?\d+(\.\d+)?)\s*,\s*(-?\d+(\.\d+)?)\s*$/;
+const places=new Map([["princeton, ma",Promise.resolve([{lat:42.4487,lng:-71.8773,name:"Princeton, Massachusetts"}])]]),picked=new Map();
+let nextPlace=0;
+async function center(){
+  const text=$("pos").value.trim(),m=text.match(COORDS),note=$("place");
+  if(m){note.textContent="";delete note.dataset.shown;const lat=+m[1],lng=+m[3];if(Math.abs(lat)<=90&&Math.abs(lng)<=180)return{lat,lng}}
+  const key=text.toLowerCase(),fail="Couldn't find that place. Try \"Town, State\" or latitude, longitude.";
+  if(!key||m)throw new Error(fail);
+  if(!places.has(key)){
+    const p=(async()=>{
+      const at=Math.max(Date.now(),nextPlace);nextPlace=at+1100;await new Promise(r=>setTimeout(r,at-Date.now()));
+      const r=await fetch("https://nominatim.openstreetmap.org/search?"+new URLSearchParams({q:text,format:"jsonv2",limit:"4",countrycodes:"us"}),{signal:AbortSignal.timeout(TIMEOUT)});
+      if(!r.ok)throw new Error("lookup");
+      return(await r.json()).map(x=>({lat:+x.lat,lng:+x.lon,name:x.display_name}));
+    })();
+    p.catch(()=>places.delete(key));places.set(key,p);
+  }
+  let list;try{list=await places.get(key)}catch(e){throw new Error("Place search didn't respond. Try again, or enter latitude, longitude.")}
+  if(!list.length)throw new Error(fail);
+  const i=picked.get(key)||0;
+  // Redraw only on a change, so a tap on a button isn't lost.
+  if($("pos").value.trim().toLowerCase()===key&&note.dataset.shown!==key+i){
+    note.dataset.shown=key+i;note.textContent="";note.append(el("div","Using "+list[i].name));
+    list.forEach((x,j)=>{if(j===i)return;const b=el("button","Use instead: "+x.name);b.type="button";b.style.width="100%";b.onclick=()=>{picked.set(key,j);updateRules()};note.append(b)});
+  }
+  return list[i];
+}
+
+// iNaturalist: photo-backed sightings. No bird counts.
+const INAT="https://api.inaturalist.org/v1/observations";
+async function inat(lat,lng,mi,from,to,status){
+  const rows=[];let note="";
+  try{
+    for(let page=1;page<=5;page++){
+      status("Checking iNaturalist, page "+page+"…");
+      const q=new URLSearchParams({taxon_id:"6912",lat,lng,radius:(mi*1.609344).toFixed(1),d1:from,d2:to,per_page:"200",page,order_by:"observed_on",captive:"false",geo:"true"});
+      const r=await fetch(INAT+"?"+q,{signal:AbortSignal.timeout(TIMEOUT)});if(!r.ok)throw new Error("code "+r.status);
+      const j=await r.json();rows.push(...j.results);
+      if(page*200>=j.total_results)break;
+      if(page===5)note=" iNaturalist: newest 1,000 records only.";
+      await new Promise(r=>setTimeout(r,1000));
+    }
+  }catch(e){note=" iNaturalist didn't fully load, so some of its sightings may be missing."}
+  return{rows,note};
+}
+function addInat(all,rows,lat,lng,past){
+  let used=0;
+  for(const r of rows){
+    // Skip hidden, vague or incomplete locations.
+    if(r.obscured||r.captive||r.positional_accuracy>500||!r.location||!r.observed_on||!r.taxon)continue;
+    const name=r.taxon.preferred_common_name;
+    if(!name||!WATERFOWL.test(name))continue;
+    const[a,o]=r.location.split(",").map(Number),dist=miles(lat,lng,a,o);
+    let spot=all.find(l=>miles(a,o,l.lat,l.lng)<0.15);
+    if(!spot){spot={locName:r.place_guess||"iNaturalist point",lat:a,lng:o,dist,birds:[]};all.push(spot)}
+    const time=r.time_observed_at?r.time_observed_at.slice(11,16):"",when=past?r.observed_on:(r.observed_on+" "+time).trim();
+    let b=spot.birds.find(x=>x.comName.toLowerCase()===name.toLowerCase());
+    if(!b){b={comName:name,obsDt:when,inat:true,url:r.uri,unconfirmed:r.quality_grade!=="research"};if(past)b.days=new Set();spot.birds.push(b)}
+    else if(b.inat&&when>b.obsDt){b.obsDt=when;b.url=r.uri;b.unconfirmed=r.quality_grade!=="research"}
+    if(past){b.days.add(r.observed_on);if(when>b.obsDt)b.obsDt=when}
+    used++;
+  }
+  return used;
+}
+
 const LIMIT=60,MAXROWS=12000,TIMEOUT=20000,BUDGET=90000;
 let stop=false;
 const GBIF="https://api.gbif.org/v1",EOD="4fa7b334-ce0d-4e88-aaae-2e0c138d049e";
 const NAMES={"Branta canadensis":"Canada Goose","Branta bernicla":"Brant","Branta hutchinsii":"Cackling Goose","Anser caerulescens":"Snow Goose","Chen caerulescens":"Snow Goose","Anser rossii":"Ross's Goose","Anser albifrons":"Greater White-fronted Goose","Cygnus olor":"Mute Swan","Cygnus columbianus":"Tundra Swan","Aix sponsa":"Wood Duck","Anas platyrhynchos":"Mallard","Anas rubripes":"American Black Duck","Anas acuta":"Northern Pintail","Anas crecca":"Green-winged Teal","Anas carolinensis":"Green-winged Teal","Spatula discors":"Blue-winged Teal","Spatula clypeata":"Northern Shoveler","Mareca strepera":"Gadwall","Mareca americana":"American Wigeon","Mareca penelope":"Eurasian Wigeon","Aythya valisineria":"Canvasback","Aythya americana":"Redhead","Aythya collaris":"Ring-necked Duck","Aythya marila":"Greater Scaup","Aythya affinis":"Lesser Scaup","Somateria mollissima":"Common Eider","Melanitta perspicillata":"Surf Scoter","Melanitta deglandi":"White-winged Scoter","Melanitta americana":"Black Scoter","Clangula hyemalis":"Long-tailed Duck","Bucephala albeola":"Bufflehead","Bucephala clangula":"Common Goldeneye","Bucephala islandica":"Barrow's Goldeneye","Lophodytes cucullatus":"Hooded Merganser","Mergus merganser":"Common Merganser","Mergus serrator":"Red-breasted Merganser","Oxyura jamaicensis":"Ruddy Duck","Histrionicus histrionicus":"Harlequin Duck"};
 const short=d=>d.slice(5,7)+"/"+d.slice(8,10)+"/"+d.slice(2,4);
 function line(b){
+  const via=b.inat?" · iNaturalist"+(b.unconfirmed?", ID unconfirmed":""):"";
   const swan=/swan/i.test(b.comName)?" (not a game bird)":"";
-  if(b.days)return b.comName+swan+": "+(b.howMany?"peak "+b.howMany:"count not reported")+" · reported on "+b.days.size+" day"+(b.days.size>1?"s":"")+" · last "+short(b.obsDt);
+  if(b.days)return b.comName+swan+": "+(b.howMany?"peak "+b.howMany:"count not reported")+" · reported on "+b.days.size+" day"+(b.days.size>1?"s":"")+" · last "+short(b.obsDt)+via;
   const[date,time]=b.obsDt.split(" ");
-  return(b.howMany??"count not reported")+" "+b.comName+swan+" · "+short(date)+" · "+(time||"time not reported");
+  return(b.howMany??"count not reported")+" "+b.comName+swan+" · "+short(date)+" · "+(time||"time not reported")+via;
 }
 
 function windowFor(date){
@@ -442,50 +754,64 @@ function drawMap(center,mi){
   const pts=shown.filter(l=>$("showskip").checked||l.verdict.rank<2),top=Math.max(1,...pts.map(l=>l.total));
   heat=L.heatLayer(pts.map(l=>[l.lat,l.lng,Math.max(.15,Math.log(l.total+1)/Math.log(top+1))]),{radius:24,blur:18,maxZoom:11}).addTo(view);
   pts.filter(l=>l.listed).forEach(l=>{
-    const p=el("div");p.append(el("strong",l.locName),el("div",l.verdict.tag),el("div",l.birds.slice(0,5).map(line).join("; ")),el("div",l.lat.toFixed(5)+", "+l.lng.toFixed(5)));
-    L.circleMarker([l.lat,l.lng],{radius:6,weight:2,color:["#1f6b3a","#8a5a00","#9b2c22"][l.verdict.rank],fillOpacity:.5}).bindPopup(p).addTo(pins);
+    const p=el("div");p.append(el("strong",l.locName),el("div",l.verdict.tag),el("div",l.verdict.why),el("div",l.birds.slice(0,5).map(line).join("; ")),el("div",l.lat.toFixed(5)+", "+l.lng.toFixed(5)));
+    const pin=L.circleMarker([l.lat,l.lng],{radius:6,weight:2,color:["#1f6b3a","#8a5a00","#9b2c22"][l.verdict.rank],fillOpacity:.5});
+    p.append(spotDetails(l,()=>{const open=pin.getPopup&&pin.getPopup();if(open)open.update()}));
+    pin.bindPopup(p,{maxHeight:300,maxWidth:260}).addTo(pins);
   });
   return true;
 }
 
 function render(){
   const box=$("results");box.textContent="";
-  const order=(a,b)=>a.verdict.rank-b.verdict.rank||b.total-a.total;
+  const order=(a,b)=>a.verdict.rank-b.verdict.rank||(a.verdict.warn||0)-(b.verdict.warn||0)||b.total-a.total;
   const listed=shown.filter(l=>l.listed).sort(order);
   listed.filter(l=>l.verdict.rank<2).forEach(l=>box.append(card(l)));
-  const skip=shown.filter(l=>l.verdict.rank===2).sort(order);
-  if(skip.length){const d=el("details");d.append(el("summary","Skipped: known or likely closed ("+skip.length+")"));skip.slice(0,20).forEach(l=>d.append(card(l)));box.append(d)}
+  const skip=listed.filter(l=>l.verdict.rank===2);
+  if(skip.length){const d=el("details");d.append(el("summary","Skipped: known or likely closed ("+skip.length+")"));skip.forEach(l=>d.append(card(l)));box.append(d)}
 }
 
 async function search(){
-  const key=$("key").value.trim(),[lat,lng]=$("pos").value.split(",").map(s=>s.trim()===""?NaN:Number(s));
+  const key=$("key").value.trim();
   const status=t=>$("status").textContent=t;
   const mode=$("mode").value,date=$("date").value;
   if(mode!=="past"&&!key)return status("Enter your eBird API key first.");
-  if(!(Math.abs(lat)<=90&&Math.abs(lng)<=180))return status("Enter the center as latitude, longitude.");
   if(mode==="past"&&!(date&&date<="2025-12-31"))return status("Pick a date on or before Dec 31, 2025.");
   const mi=+$("miles").value;
   if(key)store.set("df_key",key);store.set("df_pos",$("pos").value);
   $("go").disabled=true;stop=false;$("stop").hidden=mode!=="past";$("results").textContent="";$("mapbox").hidden=true;shown=[];
   try{
+    status("Finding the search center…");
+    const{lat,lng}=await center();
     const w=mode==="past"?windowFor(date):null;
-    const{all,note}=w?await history(lat,lng,mi,w,status):await recent(lat,lng,mi,mode,key,status);
+    // eBird and iNaturalist are separate sources; one can fail without losing the other.
+    let found={all:[],note:""},ebirdError;
+    try{found=w?await history(lat,lng,mi,w,status):await recent(lat,lng,mi,mode,key,status)}catch(e){ebirdError=e}
+    const shift=(d,n)=>new Date(Date.parse(d+"T00:00:00Z")+n*864e5).toISOString().slice(0,10);
+    const more=await inat(lat,lng,mi,w?shift(date,-28):shift(today(),-Number(mode)),w?shift(date,28):today(),status);
+    const all=found.all,added=addInat(all,more.rows,lat,lng,!!w);
+    if(ebirdError&&!added)throw ebirdError;
+    const note=found.note+more.note+" "+added+" iNaturalist record(s) included."+(ebirdError?" eBird data failed: "+ebirdError.message:"");
     status("Finding each spot's state…");
     const shapes=await stateShapes(lat,lng,mi);
     all.forEach(l=>{const c=stateOf(shapes,l.lat,l.lng);l.state=STATES[c]?c:null});
-    all.forEach(l=>{l.total=l.birds.reduce((n,b)=>n+(b.howMany||0),0);l.verdict=judge(l)});
+    all.forEach(l=>{l.total=l.birds.reduce((n,b)=>n+(b.howMany||(b.inat?1:0)),0);l.verdict=judge(l)});
     const top=all.filter(l=>l.verdict.rank<2).sort((a,b)=>b.total-a.total).slice(0,LIMIT);
+    // Always list the closest spots that only iNaturalist reported.
+    all.filter(l=>l.verdict.rank<2&&l.birds.every(b=>b.inat)&&!top.includes(l)).sort((a,b)=>a.dist-b.dist).slice(0,10).forEach(l=>top.push(l));
     let n=0;
     await pool(top,4,async l=>{
-      l.land=l.state&&l.state!=="MA"?[]:await landAt(l);l.verdict=judge(l,l.land);l.listed=true;
-      status("Checking land "+(++n)+" of "+top.length+"…");
+      l.land=await landAt(l);l.verdict=judge(l,l.land);l.listed=true;
+      status("Checking closures "+(++n)+" of "+top.length+"…");
     });
     all.filter(l=>l.verdict.rank===2).sort((a,b)=>b.total-a.total).slice(0,20).forEach(l=>l.listed=true);
     shown=all;render();
     const mapped=all.length?drawMap([lat,lng],mi):true;
     let msg=all.length?all.length+" locations.":"No waterfowl reports returned.";
-    if(w)msg+=" Records from "+short(w.from)+" to "+short(w.to)+"."+(w.cut?" January records after Dec 31, 2025 aren't available; pick a date in 2024 for a full window.":"");
-    if(all.length>LIMIT)msg+=" The list covers the "+LIMIT+" spots with the most birds.";
+    if(w)msg+=" eBird records from "+short(w.from)+" to "+short(w.to)+"."+(w.cut?" eBird records after Dec 31, 2025 aren't available here; pick a date in 2024 for a full window.":"");
+    if(all.length>LIMIT)msg+=" The list covers the "+LIMIT+" spots with the most birds, plus nearby iNaturalist-only spots.";
+    const failedChecks=top.filter(l=>l.land===null).length;
+    if(failedChecks)msg+=" Closure check failed for "+failedChecks+" spot(s).";
     if(!shapes.length)msg+=" Spot states couldn't be identified.";
     if(!mapped)msg+=" The map couldn't load; the list still works.";
     status(msg+note);
