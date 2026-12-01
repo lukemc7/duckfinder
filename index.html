@@ -29,13 +29,13 @@ button.main{background:var(--brand);color:var(--on);border:0;width:100%;font-wei
 ul{padding-left:18px;margin:8px 0}li{margin:3px 0}
 summary{cursor:pointer;padding:10px 0;font-weight:600}
 #status{min-height:1.4em}
+.zone{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}#rules .btn{margin-top:10px}
 #map{height:60vh;min-height:320px;border-radius:12px;border:1px solid var(--line);z-index:0}
 .chk{display:flex;gap:8px;align-items:center;color:var(--ink)}.chk input{width:24px;min-height:24px}
 </style>
 </head>
 <body>
-<h1>Duck Finder 2000 <span class="mute">v4</span></h1>
-<div id="season" class="card"></div>
+<h1>Duck Finder 2000 <span class="mute">v5</span></h1>
 
 <div class="card">
   <label for="key">eBird API key (stays in this browser; sent only to eBird)</label>
@@ -56,6 +56,14 @@ summary{cursor:pointer;padding:10px 0;font-weight:600}
   <p id="status" class="mute" role="status"></p>
 </div>
 
+<details id="rulesbox" class="card" open>
+  <summary><strong>Hunting rules and regulation links</strong></summary>
+  <label for="state">Hunting rules for</label>
+  <select id="state"><option value="">Search center's state (automatic)</option></select>
+  <p id="where" class="mute" role="status"></p>
+  <div id="rules"></div>
+</details>
+
 <div id="mapbox" hidden>
   <div id="map"></div>
   <label class="chk"><input id="showskip" type="checkbox"> Include skipped spots on the map</label>
@@ -63,7 +71,7 @@ summary{cursor:pointer;padding:10px 0;font-weight:600}
 </div>
 <div id="results"></div>
 
-<p class="mute">Bird data: <a href="https://ebird.org">eBird.org</a>, Cornell Lab of Ornithology. Past records: eBird Observation Dataset via <a href="https://www.gbif.org/dataset/4fa7b334-ce0d-4e88-aaae-2e0c138d049e">GBIF</a>, CC BY 4.0. Land data: MassGIS. Hunting labels and rules cover Massachusetts only. For personal, non-commercial use. Labels are scouting hints, not legal permission. Confirm boundaries, town bylaws, setbacks (500 ft from occupied buildings without permission, 150 ft from paved highways) and current MassWildlife rules before hunting.</p>
+<p class="mute">Bird data: <a href="https://ebird.org">eBird.org</a>, Cornell Lab of Ornithology. Past records: eBird Observation Dataset via <a href="https://www.gbif.org/dataset/4fa7b334-ce0d-4e88-aaae-2e0c138d049e">GBIF</a>, CC BY 4.0. Land data: MassGIS. "Likely open" is only checked in Massachusetts. State outlines: U.S. Census Bureau. For personal, non-commercial use. Labels are scouting hints, not legal permission. Confirm boundaries, town bylaws, distance rules and current state and federal regulations before hunting.</p>
 
 <script>
 "use strict";
@@ -108,6 +116,7 @@ function judge(loc,land){
   const text=[loc.locName].concat((land||[]).flatMap(a=>[a.SITE_NAME,a.FEE_OWNER,a.MANAGER])).join(" | ");
   if(/sanctuary/i.test(text))return{rank:1,cls:"check",tag:"Check first",why:"Named a sanctuary, which often means no hunting"};
   if(/water (supply|department|district)|water supply protection/i.test(text))return{rank:1,cls:"check",tag:"Check first",why:"Possible water supply land"};
+  if(loc.state&&loc.state!=="MA")return{rank:1,cls:"check",tag:"Check first",why:"Land and closures aren't checked in "+STATES[loc.state].name};
   const owned=(land||[]).map(x=>[x.SITE_NAME,x.FEE_OWNER,x.MANAGER].join(" | ")).join(" | ");
   if(/wildlife management area|\bWMA\b|fish(eries)? (and|&) (game|wildlife)|\bDF[GW]\b/i.test(owned))return{rank:0,cls:"open",tag:"Likely open: Massachusetts wildlife land",why:"Confirm the boundary covers where you will stand or float"};
   if(land===undefined)return{rank:1,cls:"check",tag:"Check first",why:"Land not checked yet"};
@@ -131,6 +140,8 @@ function card(l){
   const ul=el("ul");
   l.birds.sort((x,y)=>(y.howMany||0)-(x.howMany||0)).forEach(b=>ul.append(el("li",line(b))));
   c.append(ul);
+  if(l.state){const r=RULES[l.state];c.append(link(STATES[l.state].name+" regulations",r?r.url:STATES[l.state].url))}
+  else c.append(el("div","State not identified","mute"));
   const row=el("div",null,"row"),copy=el("button","Copy GPS"),map=el("a","Map","btn"),list=el("a","Checklist","btn");
   copy.type="button";copy.onclick=async()=>{try{await navigator.clipboard.writeText(gps);copy.textContent="Copied"}catch(e){copy.textContent="Press and hold GPS"}};
   map.href="https://www.google.com/maps/search/?api=1&query="+l.lat+"%2C"+l.lng;
@@ -138,6 +149,170 @@ function card(l){
   map.target=list.target="_blank";map.rel=list.rel="noopener";
   row.append(copy,map);if(sid)row.append(list);c.append(row);
   return c;
+}
+
+// Rules checked Nov 30, 2026. Dates are [first day, last day].
+const R=(a,b)=>[a,b];
+const RULES={
+MA:{url:"https://www.mass.gov/info-details/migratory-game-bird-hunting-regulations",sundayBan:true,zones:[
+ ["Western (Berkshire)","West of a line from Vermont south on I-91 to Rte 9, then Rtes 9, 10 and 202 to Connecticut.",[R("2026-10-12","2026-11-28"),R("2026-12-14","2027-01-02")],"Canada geese: duck dates; late Dec 15–Feb 13."],
+ ["Central","Between the Western and Coastal zones.",[R("2026-10-10","2026-11-28"),R("2026-12-15","2027-01-02")],"Canada geese: duck dates; late Jan 16–Feb 13."],
+ ["Coastal","East and south of a boundary from New Hampshire south on I-95, then a series of roads to Rhode Island. See the full description.",[R("2026-10-10","2026-10-17"),R("2026-11-27","2027-01-27")],"Canada geese: duck dates; late Jan 28–Feb 13 in the north coastal portion only."]],
+ distance:"500 ft from an occupied building without permission. No shooting on, across or within 150 ft of a state or hard-surfaced highway.",
+ sunday:"No Sunday hunting.",license:"Hunting license, state waterfowl stamp and federal duck stamp (16+).",hours:"½ hour before sunrise to sunset."},
+NH:{url:"https://www.eregulations.com/newhampshire/hunting/waterfowl-migratory-bird-hunting-seasons-bag-limits",more:["NH zone boundaries","https://www.wildlife.nh.gov/waterfowl-hunting-zones"],zones:[
+ ["Northern","East of the Connecticut River Zone, north of a line of state routes and I-93 from Orford through Plymouth and Conway to Maine on Rte 302.",[R("2026-10-02","2026-11-30")],"Canada geese: same as ducks."],
+ ["Inland and Connecticut River","Between Northern and Coastal, plus the Connecticut River Zone (NH west of Rtes 63, 12, 12-A, 10, 135 and 3).",[R("2026-10-13","2026-11-11"),R("2026-11-25","2026-12-24")],"Canada geese: same as ducks. A federal memo lists Dec 25 as the Inland closing date; the state lists Dec 24."],
+ ["Coastal","East of Rte 4, Rte 108, Rte 85, Rte 101 and I-95 from Rollinsford to the Massachusetts line.",[R("2026-10-06","2026-10-12"),R("2026-11-26","2027-01-17")],"Canada geese: same as ducks."]],
+ distance:"300 ft from a permanently occupied dwelling without permission (also applies to other occupied or public places). No shooting within 15 ft of, or across, a class I–V highway. Boats must have stopped mechanical movement.",
+ sunday:"I found no Sunday ban; confirm.",license:"Hunting license, NH waterfowl license, federal duck stamp (16+) and HIP number.",hours:"½ hour before sunrise to sunset."},
+VT:{url:"https://www.vtfishandwildlife.com/sites/fishandwildlife/files/documents/Hunt/waterfowl/migratory-bird-syllabus-2026-WEB-v2.pdf",more:["VT zone boundaries","https://legislature.vermont.gov/statutes/section/10APPENDIX/001/00023b"],zones:[
+ ["Lake Champlain","Lake Champlain and the area west of a line along US 4, VT 22A, US 7, VT 78 and local routes to Canada.",[R("2026-10-10","2026-11-01"),R("2026-11-21","2026-12-27")],"Canada geese: Oct 10–Nov 23 and Dec 1–Jan 4."],
+ ["Interior","East of Lake Champlain Zone, west of I-91, US 2, VT 102 and VT 253.",[R("2026-10-10","2026-12-08")],"Canada geese: Oct 10–Nov 23 and Dec 1–Jan 4."],
+ ["Connecticut River","East of the Interior Zone.",[R("2026-10-13","2026-11-11"),R("2026-11-25","2026-12-24")],"Canada geese: Oct 13–Nov 11 and Nov 25–Dec 24; late Dec 25–Jan 4 on Vermont land only."]],
+ distance:"Not verified from an official source. Check the syllabus and town ordinances.",
+ sunday:"I found no Sunday ban; confirm.",license:"Hunting license, VT waterfowl tag, federal duck stamp (16+) and HIP registration.",hours:"Check the syllabus."},
+CT:{url:"https://portal.ct.gov/deep/hunting/connecticut-migratory-bird-hunting-guide/season-dates-and-bag-limits",more:["Full CT guide","https://portal.ct.gov/-/media/deep/hunting_trapping/pdf_files/mgbguide2026-2027.pdf?rev=f0a428cd4340426b8027ba494b4a10a0&hash=34ADE89D6C75786AAC5149011945A9F4"],sundayBan:true,zones:[
+ ["North","North of I-95.",[R("2026-10-10","2026-10-17"),R("2026-11-07","2026-11-11"),R("2026-11-14","2027-01-09")],"Goose dates depend on the goose unit (AP, AFRP or NAP-H). See the guide."],
+ ["South","South of I-95.",[R("2026-10-10","2026-10-12"),R("2026-11-11","2026-11-11"),R("2026-11-14","2027-01-19")],"Goose dates depend on the goose unit (AFRP or NAP-H). See the guide."]],
+ distance:"500 ft from an occupied building without written permission; 250 ft when hunting from land or an anchored floating blind in tidal areas. Road rules not verified.",
+ sunday:"No Sunday migratory bird hunting.",license:"Hunting license, CT migratory bird stamp (includes HIP) and federal duck stamp (16+).",hours:"½ hour before sunrise to sunset."},
+RI:{url:"https://www.eregulations.com/rhodeisland/hunting/migratory-bird-seasons-and-limits",zones:[
+ ["Statewide","",[R("2026-10-09","2026-10-12"),R("2026-11-25","2026-11-29"),R("2026-12-05","2027-01-24")],"Canada geese: Nov 21–29 and Dec 5–Jan 24; late Jan 30–Feb 13 in limited areas."]],
+ distance:"500 ft from an occupied dwelling without written permission. No shooting along, upon or across a public highway.",
+ sunday:"Portsmouth, Little Compton, Middletown and Barrington close private land to Sunday hunting. Check town rules.",license:"Hunting license, RI waterfowl stamp, federal duck stamp (16+) and HIP certification.",hours:"Check the state shooting-hours table."},
+NY:{url:"https://dec.ny.gov/sites/default/files/2024-07/htgonlinemigratorygamebirds.pdf",goose:"Goose areas differ from duck zones. Check the goose area map in the regulations.",zones:[
+ ["Western","West of the Salmon River line and I-81.",[R("2026-10-10","2026-11-01"),R("2026-12-05","2027-01-10")],""],
+ ["Northeastern","North of a line from Lake Ontario to Vermont, excluding Lake Champlain Zone.",[R("2026-10-10","2026-11-29"),R("2026-12-12","2026-12-20")],""],
+ ["Lake Champlain","East and north of the line along Routes 11 and 9 and South Bay to Vermont.",[R("2026-10-10","2026-11-01"),R("2026-11-21","2026-12-27")],""],
+ ["Southeastern","East of I-81 and south of the Northeastern line, plus part of Westchester.",[R("2026-10-10","2026-10-18"),R("2026-11-07","2026-12-27")],""],
+ ["Long Island","Nassau, Suffolk and some Westchester tidal waters.",[R("2026-11-21","2026-11-29"),R("2026-12-12","2027-01-31")],""]],
+ distance:"500 ft from occupied buildings, schools and playgrounds. Shotguns over water for migratory birds are allowed if nothing protected is within 500 ft in the line of fire. No shot may cross a public highway.",
+ sunday:"I found no Sunday ban; confirm.",license:"Hunting license, HIP registration and federal duck stamp (16+).",hours:"½ hour before sunrise to sunset."}
+};
+// Official state wildlife or licensing pages listed by the U.S. Fish and Wildlife Service.
+const STATES=`AL|Alabama|http://www.outdooralabama.com/alabama-license-information
+AK|Alaska|http://www.adfg.alaska.gov/index.cfm?adfg=huntlicense.main
+AZ|Arizona|https://www.azgfd.com/license/
+AR|Arkansas|https://www.agfc.com/en/resources/licensing/huntinglicenses/
+CA|California|https://www.wildlife.ca.gov/Hunting
+CO|Colorado|https://www.cpwshop.com/licensing.page
+CT|Connecticut|
+DE|Delaware|https://dnrec.alpha.delaware.gov/fish-wildlife/licenses-registrations/
+FL|Florida|https://myfwc.com/license/recreational/hunting/
+GA|Georgia|http://georgiawildlife.com/licenses-permits-passes
+HI|Hawaii|https://hunting.ehawaii.gov/hunting/license.html
+ID|Idaho|https://idfg.idaho.gov/licenses
+IL|Illinois|https://dnr.illinois.gov/hunting.html
+IN|Indiana|https://www.in.gov/dnr/fish-and-wildlife/hunting-and-trapping/
+IA|Iowa|http://www.iowadnr.gov/Hunting/Hunting-Licenses-Laws
+KS|Kansas|https://www.ksoutdoors.gov/outdoor-activities/hunting-in-kansas
+KY|Kentucky|https://app.fw.ky.gov/solar/
+LA|Louisiana|https://www.wlf.louisiana.gov/page/hunting-licenses-permits-tags
+ME|Maine|http://www.maine.gov/ifw/licenses_permits/hunting/index.htm
+MD|Maryland|http://dnr.maryland.gov/Pages/service_hunting_license.aspx
+MA|Massachusetts|
+MI|Michigan|https://www.mdnr-elicense.com/
+MN|Minnesota|http://www.dnr.state.mn.us/licenses/hunting/index.html?type=hunting
+MS|Mississippi|https://www.mdwfp.com/licenses-permits
+MO|Missouri|https://huntfish.mdc.mo.gov/permits?filter1=hunting
+MT|Montana|https://fwp.mt.gov/buyandapply/hunting-licenses
+NE|Nebraska|https://outdoornebraska.gov/permits/hunting-permits/
+NV|Nevada|http://www.ndow.org/hunt/regulations_licenses_tags_permits/
+NH|New Hampshire|
+NJ|New Jersey|http://www.state.nj.us/dep/fgw/hntlicfe.htm
+NM|New Mexico|https://wildlife.dgf.nm.gov/hunting/
+NY|New York|
+NC|North Carolina|https://www.ncwildlife.gov/hunting/license-types-and-fees
+ND|North Dakota|https://gf.nd.gov/buy-apply
+OH|Ohio|https://oh-web.s3licensing.com/Home
+OK|Oklahoma|https://www.wildlifedepartment.com/licensing
+OR|Oregon|https://odfw.huntfishoregon.com/login
+PA|Pennsylvania|http://www.pgc.pa.gov/HuntTrap/LicensesandPermits/Pages/default.aspx
+RI|Rhode Island|
+SC|South Carolina|http://www.dnr.sc.gov/licensing.html
+SD|South Dakota|http://gfp.sd.gov/licenses/general-hunt-fish/default.aspx
+TN|Tennessee|https://www.tn.gov/twra/license-sales.html#general
+TX|Texas|https://tpwd.texas.gov/business/licenses/online_sales/
+UT|Utah|https://wildlife.utah.gov/hunting
+VT|Vermont|
+VA|Virginia|https://dwr.virginia.gov/hunting/regulations/licenses/
+WA|Washington|http://wdfw.wa.gov/hunting/permits/
+WV|West Virginia|http://www.wvdnr.gov/hunting/licensing.shtm
+WI|Wisconsin|http://dnr.wi.gov/Permits/
+WY|Wyoming|https://wgfd.wyo.gov/hunting-trapping/what-do-i-need-hunt#license`.split("\n").reduce((o,l)=>{const[c,n,u]=l.split("|");o[c]={name:n,url:u};return o},{});
+const FEDERAL="https://www.fws.gov/law/migratory-bird-hunting-regulations";
+const TIGER="https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/0/query";
+
+const today=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"America/New_York"}).format(new Date());
+const nice=d=>new Date(d+"T12:00:00Z").toLocaleDateString("en-US",{month:"short",day:"numeric",timeZone:"UTC"});
+function duckStatus(ranges,sundayBan,d=today()){
+  const now=ranges.find(r=>d>=r[0]&&d<=r[1]);
+  if(now)return sundayBan&&new Date(d+"T12:00:00Z").getUTCDay()===0?["No Sunday hunting today","no"]:["Ducks open today, through "+nice(now[1]),"open"];
+  const next=ranges.find(r=>r[0]>d);
+  return next?["Ducks closed today; opens "+nice(next[0]),"check"]:["Loaded duck season has ended","no"];
+}
+function link(text,url){const a=el("a",text,"btn");a.href=url;a.target="_blank";a.rel="noopener";return a}
+
+function showRules(code){
+  const box=$("rules");box.textContent="";
+  if(!STATES[code]){box.append(el("strong","Choose a state to see its rules."),link("Federal migratory bird rules",FEDERAL));return}
+  const r=RULES[code],name=STATES[code].name;
+  box.append(el("h2",name+" waterfowl rules"));
+  if(!r){
+    box.append(el("p","Dates, zones and distances aren't loaded for this state. Use the official links.","mute"),link(name+" official wildlife page",STATES[code].url),link("Federal migratory bird rules",FEDERAL));return;
+  }
+  box.append(link("Open "+name+" regulations",r.url));
+  r.zones.forEach(([zone,where,ranges,goose])=>{
+    const[text,cls]=duckStatus(ranges,r.sundayBan),z=el("div",null,"zone");
+    z.append(el("strong",zone+(r.zones.length>1?" zone":"")),el("div",text,"tag "+cls));
+    if(where)z.append(el("div",where,"mute"));
+    z.append(el("div","Ducks 2026–27: "+ranges.map(x=>x[0]===x[1]?nice(x[0]):nice(x[0])+"–"+nice(x[1])).join("; ")));
+    if(goose)z.append(el("div",goose));
+    box.append(z);
+  });
+  const d=el("details");d.open=true;d.append(el("summary","Distances, Sunday, licenses, hours"));
+  [["Distances",r.distance],["Sunday",r.sunday],["License",r.license],["Shooting hours",r.hours],["Geese",r.goose]].forEach(([k,v])=>{if(v){const p=el("p");p.append(el("strong",k+": "),v);d.append(p)}});
+  box.append(d);
+  if(r.more)box.append(link(r.more[0],r.more[1]));
+  box.append(link("Federal migratory bird rules",FEDERAL),el("p","Checked Nov 30, 2026. Summaries can miss exceptions and species limits. The official regulations control.","mute"));
+}
+
+async function tiger(params){
+  const q=new URLSearchParams({geometryType:"esriGeometryEnvelope",inSR:"4326",spatialRel:"esriSpatialRelIntersects",outFields:"STUSAB",f:"json",...params});
+  const r=await fetch(TIGER+"?"+q,{signal:AbortSignal.timeout(20000)}),j=await r.json();
+  if(!r.ok||j.error||!j.features)throw new Error("state lookup failed");
+  return j.features;
+}
+let detectRun=0;
+async function updateRules(){
+  const run=++detectRun,chosen=$("state").value;
+  if(chosen){$("where").textContent="Showing the state you chose.";return showRules(chosen)}
+  const[lat,lng]=$("pos").value.split(",").map(Number);
+  $("where").textContent="Finding the state for this location…";$("rules").textContent="";
+  try{
+    const f=await tiger({geometry:lng+","+lat,geometryType:"esriGeometryPoint",returnGeometry:"false"});
+    if(run!==detectRun)return;
+    const code=f[0]&&f[0].attributes.STUSAB;
+    $("where").textContent=code&&STATES[code]?"Search center is in "+STATES[code].name+".":"No U.S. state found at this location.";
+    showRules(code);
+  }catch(e){if(run!==detectRun)return;$("where").textContent="Couldn't find the state automatically. Choose it above.";showRules()}
+}
+// State outlines around the search area, used to tag each spot.
+async function stateShapes(lat,lng,mi){
+  const d=mi/69,e=d/Math.cos(lat*Math.PI/180);
+  try{return await tiger({geometry:[lng-e,lat-d,lng+e,lat+d].join(","),returnGeometry:"true",outSR:"4326",maxAllowableOffset:"0.001"})}catch(x){return[]}
+}
+function stateOf(shapes,lat,lng){
+  for(const s of shapes){
+    let inside=false;
+    for(const ring of(s.geometry&&s.geometry.rings)||[])for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+      const[a,b]=ring[i],[c,d]=ring[j];
+      if((b>lat)!==(d>lat)&&lng<(c-a)*(lat-b)/(d-b)+a)inside=!inside;
+    }
+    if(inside)return s.attributes.STUSAB;
+  }
+  return null;
 }
 
 const LIMIT=60,MAXROWS=12000,TIMEOUT=20000,BUDGET=90000;
@@ -295,11 +470,14 @@ async function search(){
   try{
     const w=mode==="past"?windowFor(date):null;
     const{all,note}=w?await history(lat,lng,mi,w,status):await recent(lat,lng,mi,mode,key,status);
+    status("Finding each spot's state…");
+    const shapes=await stateShapes(lat,lng,mi);
+    all.forEach(l=>{const c=stateOf(shapes,l.lat,l.lng);l.state=STATES[c]?c:null});
     all.forEach(l=>{l.total=l.birds.reduce((n,b)=>n+(b.howMany||0),0);l.verdict=judge(l)});
     const top=all.filter(l=>l.verdict.rank<2).sort((a,b)=>b.total-a.total).slice(0,LIMIT);
     let n=0;
     await pool(top,4,async l=>{
-      l.land=await landAt(l);l.verdict=judge(l,l.land);l.listed=true;
+      l.land=l.state&&l.state!=="MA"?[]:await landAt(l);l.verdict=judge(l,l.land);l.listed=true;
       status("Checking land "+(++n)+" of "+top.length+"…");
     });
     all.filter(l=>l.verdict.rank===2).sort((a,b)=>b.total-a.total).slice(0,20).forEach(l=>l.listed=true);
@@ -308,27 +486,17 @@ async function search(){
     let msg=all.length?all.length+" locations.":"No waterfowl reports returned.";
     if(w)msg+=" Records from "+short(w.from)+" to "+short(w.to)+"."+(w.cut?" January records after Dec 31, 2025 aren't available; pick a date in 2024 for a full window.":"");
     if(all.length>LIMIT)msg+=" The list covers the "+LIMIT+" spots with the most birds.";
+    if(!shapes.length)msg+=" Spot states couldn't be identified.";
     if(!mapped)msg+=" The map couldn't load; the list still works.";
     status(msg+note);
   }catch(e){status(e.message||String(e))}
   finally{$("go").disabled=false;$("stop").hidden=true}
 }
 
-function season(){
-  const now=new Date(),d=new Intl.DateTimeFormat("en-CA",{timeZone:"America/New_York"}).format(now);
-  const sunday=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",weekday:"short"}).format(now)==="Sun";
-  const open=(d>="2026-10-10"&&d<="2026-11-28")||(d>="2026-12-15"&&d<="2027-01-02");
-  let msg;
-  if(d>"2027-01-02")msg="Duck season dates after Jan 2, 2027 are not loaded.";
-  else if(open)msg=sunday?"No Sunday hunting.":"Duck season: open today.";
-  else msg="Duck season: closed today. Next opening "+(d<"2026-10-10"?"Oct 10":"Dec 15")+".";
-  $("season").append(el("strong",msg),el("div","Massachusetts only: Central Zone, 2026–27, from the MassWildlife proposal. Confirm final dates. Goose dates can differ.","mute"));
-}
-
 $("gps").onclick=()=>{
   if(!navigator.geolocation)return $("status").textContent="Location is not available in this browser.";
   $("status").textContent="Getting your location…";
-  navigator.geolocation.getCurrentPosition(p=>{$("pos").value=p.coords.latitude.toFixed(5)+", "+p.coords.longitude.toFixed(5);$("status").textContent="Location set."},
+  navigator.geolocation.getCurrentPosition(p=>{$("pos").value=p.coords.latitude.toFixed(5)+", "+p.coords.longitude.toFixed(5);$("status").textContent="Location set.";$("state").value="";updateRules()},
     ()=>$("status").textContent="Couldn't get location. Allow it in settings or type coordinates.",{timeout:15000});
 };
 $("go").onclick=search;
@@ -337,7 +505,10 @@ $("mode").onchange=()=>$("pastbox").hidden=$("mode").value!=="past";
 $("showskip").onchange=()=>drawMap();
 $("key").value=store.get("df_key")||"";
 if(store.get("df_pos"))$("pos").value=store.get("df_pos");
-season();
+for(const[c,v]of Object.entries(STATES))$("state").add(new Option(v.name,c));
+$("go").addEventListener("click",()=>$("rulesbox").open=false);
+$("state").onchange=updateRules;$("pos").onchange=updateRules;
+updateRules();
 </script>
 </body>
 </html>
