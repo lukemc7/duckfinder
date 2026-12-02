@@ -49,11 +49,12 @@ body.mapopen{overflow:hidden}
 #layernote{left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom) + 34px);border-radius:8px;padding:6px 10px;font-size:13px;pointer-events:none}
 #layernote:empty{display:none}
 .leaflet-popup-content .landrow{border-top:1px solid #ccc;margin-top:6px;padding-top:4px}
+#sources h3{font-size:15px;margin:14px 0 2px}#sources p{margin:8px 0}
 .chk{display:flex;gap:8px;align-items:center;color:var(--ink)}.chk input{width:24px;min-height:24px;flex:none}
 </style>
 </head>
 <body>
-<h1>Duck Finder 2000 <span class="mute">v11</span></h1>
+<h1>Duck Finder 2000 <span class="mute">v12</span></h1>
 
 <div class="card">
   <label for="key">eBird API key (stays in this browser; sent only to eBird)</label>
@@ -63,7 +64,7 @@ body.mapopen{overflow:hidden}
   <button id="gps" type="button" style="width:100%;margin-top:8px">Use my location</button>
   <div class="row">
     <div><label for="miles">Distance</label>
-      <select id="miles"><option value="10">10 miles</option><option value="20">20 miles</option><option value="30">30 miles</option><option value="40">40 miles</option><option value="60" selected>60 miles</option></select></div>
+      <select id="miles"><option value="10">10 miles</option><option value="20">20 miles</option><option value="30" selected>30 miles</option><option value="40">40 miles</option><option value="60">60 miles</option><option value="90">90 miles (slower)</option></select></div>
     <div><label for="mode">Show</label>
       <select id="mode"><option value="7" selected>Past week</option><option value="30">Past month</option><option value="past">Around a past date</option></select></div>
   </div>
@@ -96,12 +97,20 @@ body.mapopen{overflow:hidden}
 </div>
 <div id="results"></div>
 
-<details class="card"><summary><strong>Other places to check for ducks</strong></summary>
-  <p><a href="https://www.ducks.org/hunting/waterfowl-migration" target="_blank" rel="noopener">Ducks Unlimited migration reports and map</a></p>
-  <p><a href="http://centralmassbirds.com" target="_blank" rel="noopener">Central Mass Bird Update</a></p>
-  <p><a href="https://dashboard.birdcast.info/region/US-MA" target="_blank" rel="noopener">BirdCast Massachusetts migration dashboard</a> (night migration of birds in general)</p>
-  <p><a href="https://www.birdweather.com/" target="_blank" rel="noopener">BirdWeather listening stations</a></p>
-  <p><a href="https://migbirdapps.fws.gov/mbdc/databases/mwi/mwidb.asp" target="_blank" rel="noopener">USFWS Mid-Winter Waterfowl Survey</a> (past years)</p>
+<details id="sources" class="card"><summary><strong>Birding reports and other duck sources</strong></summary>
+  <p class="mute">These are written reports without map coordinates, so the app links to them instead of mapping them. Check each post's date and town.</p>
+  <h3>Sighting reports</h3>
+  <p><a href="https://centralmassbirds.com/recent.html" target="_blank" rel="noopener">Central Mass Bird Update: recent sightings</a><br><span class="mute">Worcester County. Newest first, posted several times a week, often with counts.</span></p>
+  <p><a href="https://forbushbird.squarespace.com/latest-trips" target="_blank" rel="noopener">Forbush Bird Club trip reports</a><br><span class="mute">Worcester club outings, such as Delaney WMA, Buffumville Lake and Quabbin, with species lists.</span></p>
+  <p><a href="https://groups.google.com/g/nhbirds" target="_blank" rel="noopener">NHBirds</a><br><span class="mute">New Hampshire sightings email list. Readable on the web without joining.</span></p>
+  <p><a href="https://nhaudubon.org/education/birds-and-birding/rare-bird-alerts/" target="_blank" rel="noopener">New Hampshire Rare Bird Alert</a><br><span class="mute">Weekly. Unusual birds, including ducks, with places and dates.</span></p>
+  <p><a href="https://groups.google.com/g/ctbird" target="_blank" rel="noopener">CT Birds</a><br><span class="mute">Connecticut sightings email list. Mostly coastal posts.</span></p>
+  <p><a href="https://www.birdobserver.org/" target="_blank" rel="noopener">Bird Observer</a><br><span class="mute">Massachusetts sightings by season, published months later. Good for last year's patterns; full lists need a subscription.</span></p>
+  <h3>Migration and surveys</h3>
+  <p><a href="https://www.ducks.org/hunting/waterfowl-migration" target="_blank" rel="noopener">Ducks Unlimited migration reports and map</a><br><span class="mute">Atlantic Flyway reports and a map of hunter posts.</span></p>
+  <p><a href="https://dashboard.birdcast.info/region/US-MA" target="_blank" rel="noopener">BirdCast Massachusetts migration dashboard</a><br><span class="mute">Night migration of birds in general.</span></p>
+  <p><a href="https://www.birdweather.com/" target="_blank" rel="noopener">BirdWeather listening stations</a><br><span class="mute">Stations that identify bird calls.</span></p>
+  <p><a href="https://migbirdapps.fws.gov/mbdc/databases/mwi/mwidb.asp" target="_blank" rel="noopener">USFWS Mid-Winter Waterfowl Survey</a><br><span class="mute">Federal counts from past winters.</span></p>
 </details>
 
 <p class="mute">Sightings: <a href="https://www.inaturalist.org">iNaturalist</a>. Place search: © OpenStreetMap contributors. Weather: National Weather Service.</p>
@@ -118,17 +127,23 @@ const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},se
 
 function miles(a,b,c,d){const r=Math.PI/180,h=Math.sin((c-a)*r/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin((d-b)*r/2)**2;return 7917.6*Math.asin(Math.sqrt(h))}
 
-// eBird caps a search at 50 km, so larger areas use a center circle plus six around it.
+// eBird caps a search at 50 km. Larger areas use a honeycomb of 50 km circles,
+// spaced a little tighter than needed so no gaps open between them.
+// 31 miles or less: 1 circle. 40 or 60 miles: 7. 90 miles: 19.
 function circles(lat,lng,mi){
   const R=mi*1.609344;
   if(R<=50)return[{lat,lng,dist:Math.ceil(R)}];
-  const out=[{lat,lng,dist:50}],d=R*Math.sqrt(3)/2/6371,r=Math.PI/180,p=lat*r,l=lng*r;
-  for(let i=0;i<6;i++){
-    const t=i*60*r,p2=Math.asin(Math.sin(p)*Math.cos(d)+Math.cos(p)*Math.sin(d)*Math.cos(t));
-    const l2=l+Math.atan2(Math.sin(t)*Math.sin(d)*Math.cos(p),Math.cos(d)-Math.sin(p)*Math.sin(p2));
-    out.push({lat:p2/r,lng:l2/r,dist:50});
+  const s=50*Math.sqrt(3)*0.98,reach=s/Math.sqrt(3),n=Math.ceil((R+reach)/s)+1,r=Math.PI/180,p=lat*r,l=lng*r,out=[];
+  for(let i=-n;i<=n;i++)for(let j=-n;j<=n;j++){
+    const x=s*(i+j/2),y=s*j*Math.sqrt(3)/2,d=Math.hypot(x,y);
+    // Skip circles whose share of the honeycomb lies wholly outside the search.
+    if(d-reach>=R)continue;
+    const t=Math.atan2(x,y),a=d/6371;
+    const p2=Math.asin(Math.sin(p)*Math.cos(a)+Math.cos(p)*Math.sin(a)*Math.cos(t));
+    const l2=l+Math.atan2(Math.sin(t)*Math.sin(a)*Math.cos(p),Math.cos(a)-Math.sin(p)*Math.sin(p2));
+    out.push({lat:p2/r,lng:l2/r,dist:50,d});
   }
-  return out;
+  return out.sort((x,y)=>x.d-y.d);
 }
 
 async function pool(items,n,fn){let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<items.length){const k=i++;await fn(items[k],k)}}))}
