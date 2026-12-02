@@ -53,7 +53,7 @@ body.mapopen{overflow:hidden}
 </style>
 </head>
 <body>
-<h1>Duck Finder 2000 <span class="mute">v10</span></h1>
+<h1>Duck Finder 2000 <span class="mute">v11</span></h1>
 
 <div class="card">
   <label for="key">eBird API key (stays in this browser; sent only to eBird)</label>
@@ -733,37 +733,54 @@ async function history(lat,lng,mi,w,status){
   return{all,note};
 }
 
+let halt=new AbortController();
 async function recent(lat,lng,mi,back,key,status){
-  let failed=0,denied=false,next=0,why="";
-  const wait=ms=>new Promise(r=>setTimeout(r,ms));
-  // Space requests out and retry, so eBird is not flooded.
+  let failed=0,denied=false,next=0,gap=150,why="";
+  // The Stop button cuts waits and requests short.
+  const signal=halt.signal;
+  const wait=ms=>new Promise(r=>{
+    if(signal.aborted)return r();
+    const end=()=>{clearTimeout(timer);signal.removeEventListener("abort",end);r()},timer=setTimeout(end,ms);
+    signal.addEventListener("abort",end);
+  });
+  // Space requests out. If eBird says to slow down, widen the spacing and retry.
   const get=async(path,c)=>{
     const q=new URLSearchParams({lat:c.lat.toFixed(4),lng:c.lng.toFixed(4),dist:c.dist,back});
-    for(let t=0;t<4&&!denied;t++){
+    for(let t=0;t<4&&!denied&&!stop;t++){
       if(t)await wait(2000*2**(t-1));
-      const at=Math.max(Date.now(),next);next=at+300;await wait(at-Date.now());
-      try{const r=await fetch(EBIRD+path+"?"+q,{headers:{"x-ebirdapitoken":key},signal:AbortSignal.timeout(TIMEOUT)});
+      const at=Math.max(Date.now(),next);next=at+gap;await wait(at-Date.now());
+      if(stop)break;
+      const one=new AbortController(),cut=()=>one.abort(),timer=setTimeout(cut,TIMEOUT);
+      signal.addEventListener("abort",cut);
+      try{const r=await fetch(EBIRD+path+"?"+q,{headers:{"x-ebirdapitoken":key},signal:one.signal});
         if(r.status===401||r.status===403){denied=true;break}
-        if(r.ok)return await r.json();
+        if(r.ok){gap=Math.max(150,gap*.85);return await r.json()}
         why="code "+r.status;
-        if(r.status!==429&&r.status<500)break}
+        if(r.status===429)gap=Math.min(gap*2,1200);
+        else if(r.status<500)break}
       catch(e){why="connection error"}
+      finally{clearTimeout(timer);signal.removeEventListener("abort",cut)}
     }
-    failed++;return[];
+    if(!stop)failed++;return[];
   };
+  const seen=new Map(),jobs=[];
+  const keep=o=>{const k=o.locId+"|"+o.speciesCode;if(!seen.has(k)||o.obsDt>seen.get(k).obsDt)seen.set(k,o)};
   status("Looking for waterfowl nearby…");
-  const jobs=[];
-  await pool(circles(lat,lng,mi),3,async c=>{
-    (await get("/data/obs/geo/recent",c)).filter(o=>WATERFOWL.test(o.comName)).forEach(o=>jobs.push({c,code:o.speciesCode}));
+  await pool(circles(lat,lng,mi).map((c,i)=>({c,i})),3,async({c,i})=>{
+    // These summaries already hold one report per species, so stopping early still shows something.
+    (await get("/data/obs/geo/recent",c)).filter(o=>WATERFOWL.test(o.comName)).forEach(o=>{keep(o);jobs.push({c,i,code:o.speciesCode})});
   });
   if(denied)throw new Error("eBird rejected the key. Check it and try again.");
-  const seen=new Map();let done=0;
-  await pool(jobs,2,async j=>{
-    (await get("/data/obs/geo/recent/"+encodeURIComponent(j.code),j.c)).forEach(o=>{
-      const k=o.locId+"|"+o.speciesCode;
-      if(!seen.has(k)||o.obsDt>seen.get(k).obsDt)seen.set(k,o);
-    });
-    status("Gathering sightings "+(++done)+" of "+jobs.length+"…");
+  // The center circle goes first, so the nearest spots arrive soonest.
+  jobs.sort((x,y)=>x.i-y.i);
+  let done=0;const start=Date.now();
+  await pool(jobs,4,async j=>{
+    if(stop)return;
+    (await get("/data/obs/geo/recent/"+encodeURIComponent(j.code),j.c)).forEach(keep);
+    if(stop)return;
+    done++;
+    const left=Math.ceil((Date.now()-start)/done*(jobs.length-done)/1000);
+    status("Gathering sightings "+done+" of "+jobs.length+(done>=8&&left>5?", about "+left+" seconds left":"")+"… Tap Stop to see results now.");
   });
   const locs=new Map();
   for(const o of seen.values()){
@@ -772,7 +789,7 @@ async function recent(lat,lng,mi,back,key,status){
     if(!locs.has(o.locId))locs.set(o.locId,{locName:o.locName,lat:o.lat,lng:o.lng,dist,birds:[]});
     locs.get(o.locId).birds.push(o);
   }
-  return{all:[...locs.values()],note:" Shows the latest report of each species at each spot."+(failed?" "+failed+" eBird request(s) failed ("+why+"), so results may be incomplete.":"")};
+  return{all:[...locs.values()],note:" Shows the latest report of each species at each spot."+(stop?" Stopped early after "+done+" of "+jobs.length+" eBird requests, so spots are missing.":"")+(failed?" "+failed+" eBird request(s) failed ("+why+"), so results may be incomplete.":"")};
 }
 
 let shown=[],view=null,heat=null,pins=null;
@@ -1008,7 +1025,7 @@ async function search(){
   if(mode==="past"&&!(date&&date<="2025-12-31"))return status("Pick a date on or before Dec 31, 2025.");
   const mi=+$("miles").value;
   if(key)store.set("df_key",key);store.set("df_pos",$("pos").value);
-  $("go").disabled=true;stop=false;$("stop").hidden=mode!=="past";$("results").textContent="";$("mapbox").hidden=true;shown=[];filterRun++;fillSpecies();
+  $("go").disabled=true;stop=false;halt=new AbortController();$("stop").hidden=false;$("results").textContent="";$("mapbox").hidden=true;shown=[];filterRun++;fillSpecies();
   try{
     status("Finding the search center…");
     const{lat,lng}=await center();
@@ -1021,6 +1038,7 @@ async function search(){
     const all=found.all,added=addInat(all,more.rows,lat,lng,!!w);
     if(ebirdError&&!added)throw ebirdError;
     const note=found.note+more.note+" "+added+" iNaturalist record(s) included."+(ebirdError?" eBird data failed: "+ebirdError.message:"");
+    $("stop").hidden=true;
     status("Finding each spot's state…");
     const shapes=await stateShapes(lat,lng,mi);
     all.forEach(l=>{const c=stateOf(shapes,l.lat,l.lng);l.state=STATES[c]?c:null});
@@ -1055,7 +1073,7 @@ $("gps").onclick=()=>{
     ()=>$("status").textContent="Couldn't get location. Allow it in settings or type coordinates.",{timeout:15000});
 };
 $("go").onclick=search;
-$("stop").onclick=()=>{stop=true;$("stop").hidden=true;$("status").textContent="Stopping…"};
+$("stop").onclick=()=>{stop=true;halt.abort();$("stop").hidden=true;$("status").textContent="Stopping…"};
 $("mode").onchange=()=>$("pastbox").hidden=$("mode").value!=="past";
 $("showskip").onchange=()=>drawMap();
 $("species").onchange=filterSpecies;
