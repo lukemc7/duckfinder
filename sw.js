@@ -5,7 +5,7 @@ const SHELL = VERSION + "-shell";
 const DATA = VERSION + "-data";
 const DATA_MAX = 600; // saved lookups (sightings, land checks, weather)
 
-const LOCAL = ["./", "index.html", "manifest.webmanifest"];
+const LOCAL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png", "favicon.png"];
 const CDN = [
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
