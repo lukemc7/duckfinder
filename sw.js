@@ -1,11 +1,11 @@
 // Marsh Mate service worker: lets the app open with no signal and
 // replays the last results of a search that already ran.
-const VERSION = "marshmate-v13";
+const VERSION = "marshmate-v15";
 const SHELL = VERSION + "-shell";
 const DATA = VERSION + "-data";
 const DATA_MAX = 600; // saved lookups (sightings, land checks, weather)
 
-const LOCAL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png", "favicon.png"];
+const LOCAL = ["./", "index.html", "manifest.webmanifest"];
 const CDN = [
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
@@ -68,6 +68,8 @@ self.addEventListener("fetch", e => {
   }
   // Satellite map pictures are too large to save; they need signal.
   if (url.hostname === "server.arcgisonline.com") return;
+  // Owner view is never saved on the phone.
+  if (url.searchParams.has("owner")) return;
   // Everything else is a data lookup: sightings, land, rules, weather, place search.
   e.respondWith(networkFirst(req, DATA, true));
 });
